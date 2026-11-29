@@ -40,6 +40,16 @@
 
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
+    <!--
+      usesCleartextTraffic 保持 true（issue #2 的第二条，评估后不改）：
+      明文不是只给 adb 的 127.0.0.1:4444 用的，至少还有三处在用 ——
+        1. 设置页的 apiBase 是自由文本，可以填局域网推理服务（Ollama / LM Studio 的
+           http://192.168.x.x:11434/v1）；
+        2. Sync.trigger(host) 的 host 参数就是局域网电脑（默认 127.0.0.1:7788 只是 adb reverse 那条）；
+        3. Brain 里的 readUrl 明确接受 http:// 网页。
+      Android 的 network-security-config 只能按**域名**放行，写不出 192.168.0.0/16 这样的网段，
+      所以"只放行回环"等于把上面三条一起砍掉。真要收紧，得先砍掉局域网 base 这个能力。
+    -->
     <application
         android:label="鱼眼"
         android:icon="@mipmap/ic"
@@ -93,9 +103,17 @@
             android:exported="false"
             android:foregroundServiceType="camera" />
 
+        <!--
+          exported="false"（issue #2）：这个 receiver 只接三种广播 ——
+          BOOT_COMPLETED / MY_PACKAGE_REPLACED 是**系统**发的（系统对非导出组件有特权，
+          照样投递），com.dsh.eye.WAKE 是 EyeService.scheduleWake() 自己用
+          PendingIntent.getBroadcast 发的（同进程同 App，不受导出限制）。
+          导出成 true 只会多一件事：设备上任何第三方 App 都能发个 Intent 把摄像头拉起来，
+          再顺手挂上那个 10 分钟的自续命闹钟 —— 用户看到摄像头指示灯亮着，却不知道自己没开过。
+        -->
         <receiver
             android:name=".BootReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
