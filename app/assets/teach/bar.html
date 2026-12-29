@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="color-scheme" content="light">
+<title>分一分</title>
+<!--
+  「分一分」教具 · 条形图（bar model）
+
+  一份模板，无限道题：把题目写成 window.TEACH_DATA 注入进来即可，
+  不用重新生成 HTML。字段见 teach/PROMPT.md。
+
+  设计约束（改这个文件的人必须遵守）：
+    1. 零外部依赖：不引 CDN、不引字体、不引图片。离线 + WebView 里都要能跑。
+    2. 触控优先：所有可点区域 >= 44px；不要 hover 才能用的交互。
+    3. 一屏放下：竖屏 360x640 不滚动就能看全（在 iPhone SE 上测过）。
+    4. 不用 emoji 当图标；用文字或几何形状。
+    5. 数字用 tabular-nums，避免变化时左右跳。
+    6. 支持 prefers-reduced-motion：关掉所有位移和缩放。
+-->
+<style>
+  :root{
+    --paper:#FBF8F2;
+    --ink:#221F1A;
+    --mute:#8B8477;
+    --line:#DCD4C5;
+    --take:#EBE4D6;
+    --blue:#185FA5;
+    --blue-soft:#E6F1FB;
+    --r:12px;
+  }
+
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+
+  html,body{ height:100%; }
+
+  body{
+    margin:0;
+    padding:max(16px,env(safe-area-inset-top)) 18px max(14px,env(safe-area-inset-bottom));
+    background:var(--paper);
+    color:var(--ink);
+    font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+    display:flex;
+    flex-direction:column;
+    gap:14px;
+    user-select:none;
+    overscroll-behavior:none;
+    -webkit-font-smoothing:antialiased;
+    font-variant-numeric:tabular-nums;
+  }
+
+  /* ---------------- 顶部：题目 ---------------- */
+
+  header{
+    display:flex;
+    align-items:flex-start;
+    gap:10px;
+  }
+
+  .story{
+    flex:1;
+    font-size:17px;
+    line-height:1.5;
+    font-weight:500;
+    letter-spacing:.2px;
+  }
+
+  .next{
+    flex:0 0 auto;
+    min-width:74px;
+    height:36px;
+    padding:0 14px;
+    border:1.5px solid var(--line);
+    border-radius:18px;
+    background:#fff;
+    color:var(--mute);
+    font-size:13px;
+    font-family:inherit;
+    cursor:pointer;
+    transition:transform .12s, background .15s;
+  }
+  .next:active{ transform:scale(.95); background:var(--take); }
+
+  /* ---------------- 分数大字 ---------------- */
+
+  .frac{
+    display:flex;
+    align-items:baseline;
+    gap:2px;
+    line-height:1;
+  }
+
+  .frac b{
+    font-size:52px;
+    font-weight:600;
+    letter-spacing:-2px;
+  }
+
+  .frac i{
+    font-style:normal;
+    font-size:34px;
+    color:var(--line);
+    margin:0 2px;
+  }
+
+  .frac .cap{
+    margin-left:10px;
+    font-size:13px;
+    color:var(--mute);
+    font-weight:400;
+    letter-spacing:0;
+    align-self:flex-end;
+    padding-bottom:8px;
+  }
+
+  /* ---------------- 条形图 ---------------- */
+
+  .bar{
+    display:flex;
+    gap:8px;
+    height:80px;
+    margin-top:2px;
+  }
+
+  .cell{
+    flex:1 1 0;
+    min-width:0;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    border:2px solid var(--line);
+    border-radius:10px;
+    background:#fff;
+    font-size:16px;
+    font-weight:500;
+    color:var(--ink);
+    cursor:pointer;
+    transition:
+      transform .32s cubic-bezier(.22,.9,.3,1.15),
+      background .18s,
+      border-color .18s,
+      color .18s,
+      opacity .18s;
+    will-change:transform;
+  }
+
+  .cell.taken{
+    background:var(--take);
+    border-color:#D3CAB8;
+    color:var(--mute);
+    transform:translateY(16px) rotate(-2.5deg);
+    opacity:.82;
+  }
+
+  .bar.dense .cell{ font-size:11px; }
+  .bar.tiny  .cell{ font-size:0; }
+
+  /* ---------------- 剩余 ---------------- */
+
+  .answer{
+    display:flex;
+    align-items:baseline;
+    gap:8px;
+    flex-wrap:wrap;
+  }
+
+  .answer .label{
+    font-size:14px;
+    color:var(--mute);
+  }
+
+  .answer strong{
+    font-size:40px;
+    font-weight:600;
+    color:var(--blue);
+    letter-spacing:-1px;
+    transition:color .2s;
+  }
+
+  .answer em{
+    font-style:normal;
+    font-size:16px;
+    color:var(--mute);
+  }
+
+  .answer .eq{
+    margin-left:auto;
+    font-size:13px;
+    color:var(--mute);
+  }
+
+  .note{
+    font-size:13px;
+    color:var(--mute);
+    line-height:1.5;
+    min-height:20px;
+  }
+
+  /* ---------------- 讲解 ---------------- */
+
+  .talk{
+    flex:1 1 auto;
+    min-height:96px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:6px 0;
+  }
+
+  .bubble{
+    margin:0;
+    max-width:100%;
+    font-size:14px;
+    line-height:1.6;
+    color:var(--mute);
+    text-align:center;
+    border-radius:14px;
+    transition:background .22s, color .22s, padding .22s, font-size .22s;
+  }
+
+  .talk.on .bubble{
+    padding:16px 18px;
+    background:var(--blue-soft);
+    color:#0C3C66;
+    font-size:17px;
+    line-height:1.65;
+    text-align:left;
+  }
+
+  /* ---------------- 控制 ---------------- */
+
+  .controls{
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    padding-top:2px;
+  }
+
+  .row{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    height:40px;
+  }
+
+  .row span{
+    flex:0 0 62px;
+    font-size:14px;
+    color:var(--mute);
+  }
+
+  .row output{
+    flex:0 0 30px;
+    font-size:19px;
+    font-weight:600;
+    text-align:right;
+    color:var(--ink);
+  }
+
+  input[type=range]{
+    flex:1;
+    height:40px;
+    margin:0;
+    background:transparent;
+    accent-color:var(--blue);
+    cursor:pointer;
+  }
+
+  .actions{
+    display:flex;
+    gap:10px;
+    padding-top:2px;
+  }
+
+  .btn{
+    flex:1;
+    height:50px;
+    border:none;
+    border-radius:14px;
+    font-size:16px;
+    font-weight:500;
+    font-family:inherit;
+    cursor:pointer;
+    transition:transform .12s, opacity .15s;
+  }
+  .btn:active{ transform:scale(.97); }
+
+  .btn.primary{
+    background:var(--ink);
+    color:#fff;
+  }
+
+  .btn.ghost{
+    background:#fff;
+    border:1.5px solid var(--line);
+    color:var(--ink);
+  }
+
+  .btn[disabled]{
+    opacity:.4;
+    cursor:default;
+    transform:none;
+  }
+
+  @media (prefers-reduced-motion: reduce){
+    .cell,.talk,.btn,.next{ transition:none !important; }
+    .cell.taken{ transform:none; }
+  }
+</style>
+</head>
+<body>
+
+  <header>
+    <div class="story" id="story">一块巧克力有 24 格，吃掉 1/3。</div>
+    <button class="next" id="next" type="button">换一道</button>
+  </header>
+
+  <div class="frac">
+    <b id="fTake">1</b><i>/</i><b id="fParts">3</b>
+    <span class="cap" id="fCap">吃掉 1 份，一共 3 份</span>
+  </div>
+
+  <div class="bar" id="bar" role="group" aria-label="点击格子可以选择吃掉几份"></div>
+
+  <div class="answer">
+    <span class="label">还剩</span>
+    <strong id="rest">16</strong>
+    <em id="unit">格</em>
+    <span class="eq" id="eq"></span>
+  </div>
+
+  <div class="note" id="note"></div>
+
+  <div class="talk" id="talk">
+    <p class="bubble" id="bubble">点下面的「讲一步」，我一句一句讲给你听。</p>
+  </div>
+
+  <div class="controls">
+    <div class="row">
+      <span>切成几份</span>
+      <input type="range" id="rParts" min="2" max="12" step="1" value="3" aria-label="切成几份">
+      <output id="oParts">3</output>
+    </div>
+    <div class="row">
+      <span>吃掉几份</span>
+      <input type="range" id="rTake" min="0" max="3" step="1" value="1" aria-label="吃掉几份">
+      <output id="oTake">1</output>
+    </div>
+    <div class="actions">
+      <button class="btn ghost" id="reset" type="button">重新来</button>
+      <button class="btn primary" id="step" type="button">讲一步</button>
+    </div>
+  </div>
+
+<script>
+/* ==================================================================
+   数据：由 App 注入。没有注入就用下面这道默认题。
+   App 侧注入方式：在脚本末尾插一行
+     window.TEACH_DATA = {...};
+   （注意：这段注释里绝不能出现闭合的 script 标签，会提前截断脚本块。）
+   ================================================================== */
+
+var DEFAULTS = [
+  {
+    story: "一块巧克力有 24 格，吃掉 1/3。",
+    total: 24, parts: 3, take: 1, unit: "格",
+    steps: [
+      "先看整块：一共有 24 格。",
+      "平均切成 3 份，每份一样多——24 ÷ 3 = 8，每份 8 格。",
+      "吃掉 1 份，就是 8 格。剩下 2 份，16 格。"
+    ]
+  },
+  {
+    story: "小明的存钱罐里有 36 元，花了 1/4 买本子。",
+    total: 36, parts: 4, take: 1, unit: "元",
+    steps: [
+      "先看总数：36 元。",
+      "分成 4 份，每份 36 ÷ 4 = 9，也就是 9 元。",
+      "花了 1 份，9 元。还剩 3 份，27 元。"
+    ]
+  },
+  {
+    story: "一根绳子长 20 米，剪下 2/5 做跳绳。",
+    total: 20, parts: 5, take: 2, unit: "米",
+    steps: [
+      "先看整根：20 米。",
+      "分成 5 份，每份 20 ÷ 5 = 4，每份 4 米。",
+      "剪了 2 份，8 米。剩下 3 份，12 米。"
+    ]
+  },
+  {
+    story: "一盒 15 支笔，用掉了 2/3。",
+    total: 15, parts: 3, take: 2, unit: "支",
+    steps: [
+      "先看整盒：15 支。",
+      "分成 3 份，每份 15 ÷ 3 = 5，每份 5 支。",
+      "用了 2 份，10 支。还剩 1 份，5 支。"
+    ]
+  }
+];
+
+var DATA = (typeof window !== "undefined" && window.TEACH_DATA) ? window.TEACH_DATA : null;
+var preset = 0;
+
+var el = {
+  story:  document.getElementById("story"),
+  next:   document.getElementById("next"),
+  bar:    document.getElementById("bar"),
+  fTake:  document.getElementById("fTake"),
+  fParts: document.getElementById("fParts"),
+  fCap:   document.getElementById("fCap"),
+  rest:   document.getElementById("rest"),
+  unit:   document.getElementById("unit"),
+  eq:     document.getElementById("eq"),
+  note:   document.getElementById("note"),
+  talk:   document.getElementById("talk"),
+  bubble: document.getElementById("bubble"),
+  rParts: document.getElementById("rParts"),
+  rTake:  document.getElementById("rTake"),
+  oParts: document.getElementById("oParts"),
+  oTake:  document.getElementById("oTake"),
+  step:   document.getElementById("step"),
+  reset:  document.getElementById("reset")
+};
+
+var S = { story:"", total:24, parts:3, take:1, unit:"格", steps:[], stepAt:-1,
+          baseParts:3, baseTake:1 };
+
+/* ---------- 工具 ---------- */
+
+/* 学生自己拖过滑块/点过格子之后，预设讲稿就对不上画面了
+   （讲稿写的是 1/3，画面变成了 1/4）。
+   这时候改用"按当前状态现算"的一句，而不是硬念旧稿。 */
+function diverged(){
+  return S.parts !== S.baseParts || S.take !== S.baseTake;
+}
+
+/* 任何手动改动都把讲解复位：按钮回到「讲一步」，气泡回到提示态 */
+function restartTalk(){
+  S.stepAt = -1;
+  el.step.disabled = false;
+  el.step.textContent = "讲一步";
+  talk(null);
+}
+
+function fmt(n){
+  if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
+  return (Math.round(n * 10) / 10).toFixed(1);
+}
+
+function load(src){
+  S.story = src.story || "";
+  S.total = Math.max(1, Math.round(src.total || 12));
+  S.parts = Math.min(12, Math.max(2, Math.round(src.parts || 3)));
+  S.take  = Math.min(S.parts, Math.max(0, Math.round(src.take || 0)));
+  S.unit  = src.unit || "份";
+  S.steps = Array.isArray(src.steps) ? src.steps.slice(0, 6) : [];
+  S.stepAt = -1;
+  S.baseParts = S.parts;
+  S.baseTake  = S.take;
+
+  /* 换题必须把讲解按钮复位，否则上一道讲到「讲完了」会卡住 */
+  el.step.disabled = false;
+  el.step.textContent = "讲一步";
+  talk(null);
+
+  render(true);
+}
+
+/* ---------- 渲染 ---------- */
+
+function render(fresh){
+  var per = S.total / S.parts;
+  var whole = Math.abs(per - Math.round(per)) < 1e-9;   // 每份是不是整数
+  var rest = S.total * (S.parts - S.take) / S.parts;
+
+  el.story.textContent = S.story;
+  el.fTake.textContent  = S.take;
+  el.fParts.textContent = S.parts;
+  el.fCap.textContent   = "吃掉 " + S.take + " 份，一共 " + S.parts + " 份";
+
+  el.rest.textContent = fmt(rest);
+  el.unit.textContent = S.unit;
+
+  /* 算式：只在能整除时给，避免三年级看到分数乘法 */
+  if (S.take === 0) {
+    el.eq.textContent = "一格没动";
+  } else if (whole) {
+    var ate = Math.round(per) * S.take;
+    el.eq.textContent = S.total + " − " + ate + " = " + fmt(rest);
+  } else {
+    el.eq.textContent = "";
+  }
+
+  el.note.textContent = whole
+    ? (S.take === 0 ? "每份 " + fmt(per) + " " + S.unit + "，还没动。" : "每份 " + fmt(per) + " " + S.unit + "。")
+    : "这个数除不尽，每份是 " + fmt(per) + " " + S.unit + "。";
+
+  /* 格子 */
+  el.bar.className = "bar" + (S.parts >= 9 ? " dense" : "") + (S.parts >= 12 ? " tiny" : "");
+
+  var want = S.parts;
+  var have = el.bar.children.length;
+
+  if (fresh || have !== want) {
+    el.bar.innerHTML = "";
+    for (var i = 0; i < S.parts; i += 1) {
+      var c = document.createElement("div");
+      c.className = "cell";
+      c.textContent = whole ? fmt(per) : "";
+      el.bar.appendChild(c);
+    }
+  } else {
+    for (var j = 0; j < have; j += 1) {
+      el.bar.children[j].textContent = whole ? fmt(per) : "";
+    }
+  }
+
+  /* 取走的格子：类名切换（CSS 负责下沉） */
+  for (var k = 0; k < el.bar.children.length; k += 1) {
+    var cell = el.bar.children[k];
+    if (k < S.take) cell.classList.add("taken");
+    else cell.classList.remove("taken");
+  }
+
+  el.rParts.value = S.parts;
+  el.rTake.value  = S.take;
+  el.rTake.max    = S.parts;
+  el.oParts.textContent = S.parts;
+  el.oTake.textContent  = S.take;
+}
+
+/* ---------- 讲解 ---------- */
+
+function talk(text){
+  if (!text) {
+    el.talk.className = "talk";
+    el.bubble.textContent = "点下面的「讲一步」，我一句一句讲给你听。";
+    return;
+  }
+  el.talk.className = "talk on";
+  el.bubble.textContent = text;
+}
+
+function stepOn(){
+  if (!S.steps.length || diverged()) {
+    /* 没有讲稿，或者学生自己改过份数/取走数：按当前画面现场拼一句 */
+    var per = S.total / S.parts;
+    var whole = Math.abs(per - Math.round(per)) < 1e-9;
+    talk(whole
+      ? "一共 " + S.total + " " + S.unit + "，切成 " + S.parts + " 份，每份 " + fmt(per) + " " + S.unit + "。"
+      : "一共 " + S.total + " " + S.unit + "，切成 " + S.parts + " 份，每份是 " + fmt(per) + " " + S.unit + "。");
+    el.step.disabled = true;
+    el.step.textContent = "讲完了";
+    return;
+  }
+
+  S.stepAt += 1;
+  if (S.stepAt >= S.steps.length) {
+    el.step.disabled = true;
+    el.step.textContent = "讲完了";
+    return;
+  }
+  talk(S.steps[S.stepAt]);
+
+  if (S.stepAt === S.steps.length - 1) {
+    el.step.disabled = true;
+    el.step.textContent = "讲完了";
+  }
+}
+
+/* ---------- 事件 ---------- */
+
+el.bar.addEventListener("click", function(e){
+  var c = e.target.closest(".cell");
+  if (!c) return;
+  var i = Array.prototype.indexOf.call(el.bar.children, c);
+  S.take = (S.take === i + 1) ? i : i + 1;
+  render(false);
+  restartTalk();
+});
+
+el.rParts.addEventListener("input", function(){
+  S.parts = parseInt(el.rParts.value, 10);
+  if (S.take > S.parts) S.take = S.parts;
+  render(false);   // 传 false：格子数没变就不重建，取走的格子才有下沉动效
+  restartTalk();
+});
+
+el.rTake.addEventListener("input", function(){
+  S.take = parseInt(el.rTake.value, 10);
+  render(false);
+  restartTalk();
+});
+
+el.next.addEventListener("click", function(){
+  if (DATA) {                     // 外部注入了单道题：换一道就用回预设
+    DATA = null;
+    preset = 0;
+    load(DEFAULTS[0]);
+    return;
+  }
+  preset = (preset + 1) % DEFAULTS.length;
+  load(DEFAULTS[preset]);
+});
+
+el.reset.addEventListener("click", function(){
+  S.take = 0;
+  S.stepAt = -1;
+  el.step.disabled = false;
+  el.step.textContent = "讲一步";
+  talk(null);
+  render(false);
+});
+
+el.step.addEventListener("click", stepOn);
+
+/* ---------- 启动 ---------- */
+
+load(DATA || DEFAULTS[preset]);
+</script>
+</body>
+</html>

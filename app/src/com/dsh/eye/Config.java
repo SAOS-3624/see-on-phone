@@ -37,6 +37,9 @@ final class Config {
     private static final String K_SPEAK = "speak";
     /** 累计花费（微美元，long 存，避免 float 漂移）。 */
     private static final String K_COST = "costMicros";
+    /** OpenCode Go 订阅额度累计（微美元等值，见 usage.opencode.allowance）。 */
+    private static final String K_ALLOWANCE = "allowanceMicros";
+    private static final String K_LAST_ALLOWANCE = "lastAllowanceMicros";
     private static final String K_LAST_IN = "lastIn";
     private static final String K_LAST_OUT = "lastOut";
     /** 最近一轮输入里**命中缓存**的部分（0 = 没命中 / 端点没给）。 */
@@ -117,6 +120,8 @@ final class Config {
     private static final String K_TIMEOUT = "timeoutSec";
 
     static final String DEFAULT_BASE = "https://api.deepseek.com";
+    /** OpenCode Go 订阅网关的 OpenAI 兼容 base（填进设置即可用，见 issue #1）。 */
+    static final String GO_BASE = "https://opencode.ai/inference/go/openai/v1";
     /**
      * v5 起默认走 `deepseek-flash`（= V4.1-Flash，官方的默认档，有视觉、能读文件）。
      *
@@ -431,6 +436,29 @@ final class Config {
     // ---- 花费累计（微美元） ----
     long costMicros() { return sp.getLong(K_COST, 0L); }
     double costTotalUsd() { return costMicros() / 1_000_000.0; }
+
+    /** 当前 base 是不是 OpenCode Go 订阅网关（按 host 判，不另设 provider 开关）。 */
+    boolean usesGo() {
+        String b = apiBase();
+        return b != null && b.toLowerCase(java.util.Locale.ROOT).contains("opencode.ai");
+    }
+
+    long allowanceMicros() { return sp.getLong(K_ALLOWANCE, 0L); }
+    double allowanceTotalUsd() { return allowanceMicros() / 1_000_000.0; }
+    /** 累加 Go 的额度消耗（美元等值）。负值/NaN 忽略。 */
+    void addAllowanceUsd(double usd) {
+        if (usd < 0 || Double.isNaN(usd)) return;
+        long add = Math.round(usd * 1_000_000.0);
+        sp.edit().putLong(K_ALLOWANCE, allowanceMicros() + add).apply();
+    }
+    double lastAllowanceUsd() {
+        long v = sp.getLong(K_LAST_ALLOWANCE, -1L);
+        return v < 0 ? -1 : v / 1_000_000.0;
+    }
+    void setLastAllowance(double usd) {
+        if (usd < 0 || Double.isNaN(usd)) return;
+        sp.edit().putLong(K_LAST_ALLOWANCE, Math.round(usd * 1_000_000.0)).apply();
+    }
     void addCostUsd(double usd) {
         if (usd <= 0 || Double.isNaN(usd)) return;
         long add = Math.round(usd * 1_000_000.0);

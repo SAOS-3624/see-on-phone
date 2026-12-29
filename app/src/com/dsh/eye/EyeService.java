@@ -1959,6 +1959,46 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
     @Override public String memPreview() { return Memory.preview(cfg); }
 
     /**
+     * 开教具页。
+     *
+     * ## 为什么由 Service 来开，而不是让模型返回一段 HTML
+     *
+     * 模型生成 HTML 是**每一道题都重新付费**，而且 600 行里只要一个标签没闭合，
+     * 学生看到的就是白屏。改成"模板是资产、题目是数据"以后：
+     * 它只需要给一个 `tpl` + 一小段 JSON，排版永远由已经调好的模板负责。
+     *
+     * ## 闸门
+     *
+     * 1. 模板名走白名单（[TeachActivity.known]），写错就退回一句话，不会崩；
+     * 2. `data` 必须是个对象，且必须有 `story`——没有题干学生不知道在看哪道题；
+     * 3. 数据里带 `tpl` 时以参数为准，避免两边打架。
+     */
+    @Override public String teach(JSONObject a) {
+        String tpl = a.optString("tpl", "").trim().toLowerCase();
+        if (!TeachActivity.known(tpl)) {
+            return "{\"error\":\"没有这个教具模板：" + tpl + "。可用：force / circuit / charge / bar / run\"}";
+        }
+
+        JSONObject d = a.optJSONObject("data");
+        if (d == null) d = new JSONObject();
+        try {
+            d.put("tpl", tpl);
+        } catch (Throwable ignore) {
+        }
+
+        if (d.optString("story", "").trim().length() == 0) {
+            return "{\"error\":\"data 里缺 story（一句话题干）。学生得先知道这是哪道题\"}";
+        }
+
+        try {
+            TeachActivity.open(this, tpl, d.toString());
+            return "{\"ok\":true,\"opened\":\"" + tpl + "\",\"note\":\"教具已经全屏弹出来了，但你还得用一两句话讲这是哪一步。\"}";
+        } catch (Throwable e) {
+            return "{\"error\":\"打不开教具页：\" + e + \"\"}";
+        }
+    }
+
+    /**
      * 模型自己调档位。**白名单，不是"什么都能改"**。
      *
      * 黑名单（永远不许碰）：`apiKey` / `apiBase` / `apiModel` / 采集分辨率 / 帧率。

@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="color-scheme" content="light">
+<title>看电路</title>
+<!--
+  「看电路」教具 · 串联 / 并联
+
+  为什么初中要的是"图 + 步骤"，不是"拖一拖"：
+    小学生卡在"抽象概念没法具象化"，要上手摸；
+    初中生卡在"多步推理记不住"，要一张清楚的图 + 一行一步。
+
+  所以这里没有花哨交互，只有三件事：
+    1. 电路画对（元件符号、连线、标注）；
+    2. 合上开关，导线上的电流真的在流动；
+    3. 每一步只讲一句，讲完停住。
+
+  数据由 App 注入（window.TEACH_DATA），格式见 teach/PROMPT.md。
+-->
+<style>
+  :root{
+    --paper:#FBF8F2;
+    --ink:#221F1A;
+    --mute:#8B8477;
+    --line:#DCD4C5;
+    --wire:#8B8477;
+    --blue:#185FA5;
+    --blue-soft:#E6F1FB;
+    --warm:#C2410C;
+    --warm-soft:#FAECE7;
+  }
+
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; }
+
+  body{
+    margin:0;
+    padding:max(16px,env(safe-area-inset-top)) 18px max(14px,env(safe-area-inset-bottom));
+    background:var(--paper); color:var(--ink);
+    font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+    display:flex; flex-direction:column; gap:10px;
+    user-select:none; overscroll-behavior:none;
+    -webkit-font-smoothing:antialiased;
+    font-variant-numeric:tabular-nums;
+  }
+
+  header{ display:flex; align-items:flex-start; gap:10px; }
+  .story{ flex:1; font-size:16px; line-height:1.5; font-weight:500; }
+
+  .next{
+    flex:0 0 auto; min-width:74px; height:36px; padding:0 14px;
+    border:1.5px solid var(--line); border-radius:18px;
+    background:#fff; color:var(--mute);
+    font-size:13px; font-family:inherit; cursor:pointer;
+    transition:transform .12s, background .15s;
+  }
+  .next:active{ transform:scale(.95); background:#EBE4D6; }
+
+  /* ---------------- 电路 ---------------- */
+
+  /* 电路 + 读数 + 讲解收在同一张"教学卡"里。
+     这样屏幕上的空白是"卡片内的留白"，不是"下面什么都没有"。 */
+  .stage{
+    flex:1 1 auto;
+    min-height:0;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    border-radius:16px;
+    background:#fff;
+    border:1.5px solid var(--line);
+    padding:10px 12px 12px;
+  }
+
+  svg{ display:block; width:100%; height:auto; }
+
+  .wire{ fill:none; stroke:var(--wire); stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+
+  /* 电流：同一条导线叠一层流动虚线。断开时整层隐藏 */
+  .flow{
+    fill:none; stroke:var(--blue); stroke-width:2.4;
+    stroke-linecap:round; stroke-dasharray:5 11;
+    opacity:0; transition:opacity .2s;
+  }
+  .on .flow{ opacity:1; animation:flow 1s linear infinite; }
+  @keyframes flow{ from{ stroke-dashoffset:0 } to{ stroke-dashoffset:-16 } }
+
+  .part-body{ fill:#fff; stroke:var(--ink); stroke-width:2; stroke-linejoin:round; }
+  .part-body.hot{ stroke:var(--warm); }
+
+  .lbl{ font-size:11px; fill:var(--mute); font-family:inherit; }
+  .val{ font-size:11px; fill:var(--ink); font-family:inherit; }
+  .val.hot{ fill:var(--warm); font-weight:500; }
+
+  .glow{ fill:var(--warm); opacity:0; transition:opacity .25s; }
+  .on .glow{ opacity:.32; }
+
+  .dim{ opacity:.32; transition:opacity .25s; }
+
+  /* ---------------- 读数 ---------------- */
+
+  .readout{
+    display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 10px;
+    padding:0;
+  }
+  .readout .k{ font-size:13px; color:var(--mute); }
+  .readout b{ font-size:26px; font-weight:600; letter-spacing:-.5px; }
+  .readout b.blue{ color:var(--blue); }
+  .readout i{ font-style:normal; font-size:14px; color:var(--mute); }
+  .readout .sp{ width:1px; height:18px; background:var(--line); margin:0 2px; align-self:center; }
+
+  /* ---------------- 气泡 ---------------- */
+
+  .talk{ flex:1 1 auto; min-height:64px; display:flex; align-items:center; justify-content:center; padding:0; }
+  .bubble{
+    margin:0; max-width:96%;
+    font-size:14px; line-height:1.6; color:var(--mute); text-align:center;
+    border-radius:14px;
+    transition:background .22s, color .22s, padding .22s, font-size .22s;
+  }
+  .talk.on .bubble{
+    padding:15px 17px; background:var(--blue-soft); color:#0C3C66;
+    font-size:16px; line-height:1.65; text-align:left;
+  }
+
+  /* ---------------- 按钮 ---------------- */
+
+  .actions{ display:flex; gap:10px; }
+  .btn{
+    flex:1; height:52px; border:none; border-radius:14px;
+    font-size:16px; font-weight:500; font-family:inherit; cursor:pointer;
+    transition:transform .12s, opacity .15s;
+  }
+  .btn:active{ transform:scale(.97); }
+  .btn.primary{ background:var(--ink); color:#fff; }
+  .btn.ghost{ background:#fff; border:1.5px solid var(--line); color:var(--ink); }
+  .btn[disabled]{ opacity:.4; cursor:default; }
+
+  @media (prefers-reduced-motion: reduce){
+    .btn,.next,.bubble,.glow,.dim{ transition:none !important; }
+    .on .flow{ animation:none; opacity:1; stroke-dasharray:none; }
+  }
+</style>
+</head>
+<body>
+
+  <header>
+    <div class="story" id="story">两个电阻串联，R1 = 2 Ω，R2 = 4 Ω，电源 6 V。</div>
+    <button class="next" id="next" type="button">换一道</button>
+  </header>
+
+  <div class="stage">
+    <svg id="svg" viewBox="0 0 320 250" role="img" aria-label="电路示意图"></svg>
+
+    <div class="readout">
+      <span class="k">总电阻</span><b id="rAll">6</b><i>Ω</i>
+      <span class="sp"></span>
+      <span class="k">电流</span><b class="blue" id="iAll">0</b><i>A</i>
+    </div>
+
+    <div class="talk" id="talk">
+      <p class="bubble" id="bubble">按「合上开关」，看电流怎么走。</p>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button class="btn ghost" id="step" type="button">讲一步</button>
+    <button class="btn primary" id="sw" type="button">合上开关</button>
+  </div>
+
+<script>
+/* ==================================================================
+   数据（App 注入 window.TEACH_DATA）：
+   {
+     story: "两个电阻串联，R1 = 2 Ω，R2 = 4 Ω，电源 6 V。",
+     mode: "series" | "parallel",
+     voltage: 6,
+     parts: [
+       { kind: "resistor", value: 2, name: "R1" },
+       { kind: "resistor", value: 4, name: "R2" },
+       { kind: "lamp",     value: 3, name: "L1" }      // 也能放灯泡
+     ],
+     steps: ["…", "…"]      // 不传就按电路自动生成
+   }
+   ================================================================== */
+
+var DEFAULTS = [
+  {
+    story: "两个电阻串联，R1 = 2 Ω，R2 = 4 Ω，电源 6 V。",
+    mode: "series", voltage: 6,
+    parts: [
+      { kind: "resistor", value: 2, name: "R1" },
+      { kind: "resistor", value: 4, name: "R2" }
+    ]
+  },
+  {
+    story: "两个电阻并联，R1 = 2 Ω，R2 = 4 Ω，电源 6 V。",
+    mode: "parallel", voltage: 6,
+    parts: [
+      { kind: "resistor", value: 2, name: "R1" },
+      { kind: "resistor", value: 4, name: "R2" }
+    ]
+  },
+  {
+    story: "一只灯泡（3 Ω）和一个电阻（3 Ω）串联，电源 6 V。",
+    mode: "series", voltage: 6,
+    parts: [
+      { kind: "lamp", value: 3, name: "L1" },
+      { kind: "resistor", value: 3, name: "R1" }
+    ]
+  }
+];
+
+var DATA = (typeof window !== "undefined" && window.TEACH_DATA) ? window.TEACH_DATA : null;
+var preset = 0;
+
+var el = {
+  story: document.getElementById("story"),
+  next:  document.getElementById("next"),
+  svg:   document.getElementById("svg"),
+  rAll:  document.getElementById("rAll"),
+  iAll:  document.getElementById("iAll"),
+  talk:  document.getElementById("talk"),
+  bubble:document.getElementById("bubble"),
+  step:  document.getElementById("step"),
+  sw:    document.getElementById("sw")
+};
+
+var S = {
+  story:"", mode:"series", voltage:6, parts:[],
+  closed:false,       // 开关是否合上
+  stepAt:-1,
+  R:0, I:0,           // 总电阻、总电流
+  calc:[],            // 每个元件：电压 / 电流 / 功率
+  auto:[],            // 自动生成的分步
+  hl:null             // 当前高亮的元件下标
+};
+
+/* ---------- 计算 ---------- */
+
+function fmt(n, d){
+  if (!isFinite(n)) return "—";
+  var s = n.toFixed(d === undefined ? 2 : d);
+  s = s.replace(/\.?0+$/, "");
+  return s;
+}
+
+function compute(){
+  var rs = S.parts.map(function(p){ return Math.max(0.1, Number(p.value) || 1); });
+
+  if (S.mode === "series") {
+    S.R = rs.reduce(function(a, b){ return a + b; }, 0);
+    S.I = S.voltage / S.R;
+    S.calc = rs.map(function(r){
+      var u = S.I * r;
+      return { u: u, i: S.I, p: u * S.I };
+    });
+  } else {
+    var inv = rs.reduce(function(a, r){ return a + 1 / r; }, 0);
+    S.R = 1 / inv;
+    S.I = S.voltage / S.R;
+    S.calc = rs.map(function(r){
+      var i = S.voltage / r;
+      return { u: S.voltage, i: i, p: S.voltage * i };
+    });
+  }
+}
+
+/* ---------- 自动分步（不走模型，模板自己算自己说） ---------- */
+
+function buildSteps(){
+  var n = S.parts.length;
+  var names = S.parts.map(function(p){ return p.name || "元件"; });
+  var rs = S.parts.map(function(p){ return Math.max(0.1, Number(p.value) || 1); });
+  var out = [];
+
+  if (S.mode === "series") {
+    out.push("先看怎么连的：" + names.join(" 和 ") + " 在同一条线上，一个接一个——这是串联。");
+    out.push("串联的总电阻直接相加：" + rs.join(" + ") + " = " + fmt(S.R) + " Ω。");
+    out.push("电流 = 电压 ÷ 总电阻：" + fmt(S.voltage) + " ÷ " + fmt(S.R) + " = " + fmt(S.I) + " A。串联只有一条路，所以每个元件的电流都一样。");
+    var us = S.calc.map(function(c, i){ return names[i] + " 分到 " + fmt(c.u) + " V"; });
+    out.push(us.join("，") + "。" + names.join(" 和 ") + " 加起来正好是 " + fmt(S.voltage) + " V。");
+  } else {
+    out.push("先看怎么连的：" + names.join(" 和 ") + " 挂在两条支路上，两端连在一起——这是并联。");
+    out.push("并联不能直接加电阻，要倒过来加：1/" + rs.join(" + 1/") + " = 1/" + fmt(S.R) + "，所以总电阻是 " + fmt(S.R) + " Ω。");
+    out.push("总电流 = 电压 ÷ 总电阻：" + fmt(S.voltage) + " ÷ " + fmt(S.R) + " = " + fmt(S.I) + " A。");
+    var is = S.calc.map(function(c, i){ return names[i] + " 那条 " + fmt(c.i) + " A"; });
+    out.push(is.join("，") + "。" + names.join(" 和 ") + " 加起来正好是总电流 " + fmt(S.I) + " A。两条支路的电压都是 " + fmt(S.voltage) + " V。");
+  }
+  return out;
+}
+
+/* ---------- 画 ---------- */
+
+function partShape(kind){
+  /* 所有元件都以 (0,0) 为中心、水平放置 */
+  if (kind === "lamp") {
+    return '<circle class="glow" r="17"></circle>'
+         + '<circle class="part-body" r="11"></circle>'
+         + '<path d="M-7.8-7.8L7.8 7.8M7.8-7.8L-7.8 7.8" stroke="var(--ink)" stroke-width="1.6" fill="none"></path>';
+  }
+  if (kind === "resistor") {
+    return '<rect class="part-body" x="-21" y="-9" width="42" height="18" rx="2"></rect>';
+  }
+  if (kind === "battery") {
+    /* 长线正极、短线负极 */
+    return '<path d="M-6-12V12" stroke="var(--ink)" stroke-width="2.4" fill="none"></path>'
+         + '<path d="M6-6V6" stroke="var(--ink)" stroke-width="2.4" fill="none"></path>'
+         + '<text class="lbl" x="-14" y="-14">+</text>'
+         + '<text class="lbl" x="9" y="-9">−</text>';
+  }
+  return '<rect class="part-body" x="-21" y="-9" width="42" height="18" rx="2"></rect>';
+}
+
+function draw(){
+  var W = 320, H = 250;
+  var m = 34;                     // 左右留白
+  var top = S.mode === "series" ? 66 : 62;
+  var bot = S.mode === "series" ? 206 : 208;
+  var left = m, right = W - m;
+  var s = [];
+
+  /* 元件按名字排序摆放 */
+  var n = S.parts.length;
+
+  if (S.mode === "series") {
+    /* 上边：元件均分；左边：电池；底边：开关 */
+    var xs = [];
+    for (var i = 0; i < n; i += 1) {
+      xs.push(left + (right - left) * (i + 1) / (n + 1));
+    }
+
+    /* 导线：上边分成 n+1 段，绕过元件 */
+    s.push('<path class="wire" d="M' + left + ' ' + top + ' H' + right + '"></path>');
+    s.push('<path class="wire" d="M' + right + ' ' + top + ' V' + bot + ' H' + left + ' V' + top + '"></path>');
+    s.push('<path class="flow" d="M' + left + ' ' + top + ' H' + right + ' V' + bot + ' H' + left + ' V' + top + '"></path>');
+
+    /* 电池：左竖边中点 */
+    var by = (top + bot) / 2;
+    s.push(batterySvg(left, by));
+    s.push('<text class="val" x="' + (left + 26) + '" y="' + (by - 14) + '">' + fmt(S.voltage) + 'V</text>');
+
+    /* 元件 */
+    for (var j = 0; j < n; j += 1) {
+      var p = S.parts[j], c = S.calc[j] || { u: 0, i: 0 };
+      s.push('<g class="part' + (S.hl === j ? '' : (S.hl === null ? '' : ' dim')) + '" transform="translate(' + xs[j] + ',' + top + ')">'
+        + partShape(p.kind) + '</g>');
+      s.push('<text class="lbl" x="' + xs[j] + '" y="' + (top - 18) + '" text-anchor="middle">' + (p.name || "") + ' ' + fmt(p.value) + 'Ω</text>');
+      s.push('<text class="val' + (S.hl === j ? ' hot' : '') + '" x="' + xs[j] + '" y="' + (top + 30) + '" text-anchor="middle">'
+        + (S.closed ? fmt(c.u) + 'V' : '') + '</text>');
+    }
+
+    /* 开关：底边中点 */
+    var swx = (left + right) / 2, swy = bot;
+    s.push(switchSvg(swx, swy));
+  } else {
+    /* 并联：两条支路 */
+    var midY = (top + bot) / 2;
+    var laneTop = top, laneBot = bot - 56;
+
+    s.push('<path class="wire" d="M' + left + ' ' + laneTop + ' H' + right + ' M' + left + ' ' + laneBot + ' H' + right + '"></path>');
+    s.push('<path class="wire" d="M' + left + ' ' + laneTop + ' V' + bot + ' M' + right + ' ' + laneTop + ' V' + bot + '"></path>');
+    s.push('<path class="wire" d="M' + left + ' ' + bot + ' H' + right + '"></path>');
+    s.push('<path class="flow" d="M' + left + ' ' + laneTop + ' H' + right + ' V' + bot + ' H' + left + ' V' + laneTop + '"></path>');
+    /* 下面那条支路也要流动，不然看着像"只有上面通电" */
+    s.push('<path class="flow" d="M' + left + ' ' + laneBot + ' H' + right + '"></path>');
+
+    /* 电池：左下竖段 */
+    var bY = (laneBot + bot) / 2;
+    s.push(batterySvg(left, bY));
+    s.push('<text class="val" x="' + (left + 26) + '" y="' + (bY - 14) + '">' + fmt(S.voltage) + 'V</text>');
+
+    /* 两条支路上的元件 */
+    for (var k = 0; k < n && k < 2; k += 1) {
+      var pp = S.parts[k], cc = S.calc[k] || { u: 0, i: 0 };
+      var y = (k === 0) ? laneTop : laneBot;
+      var x = (left + right) / 2;
+      s.push('<g class="part' + (S.hl === k ? '' : (S.hl === null ? '' : ' dim')) + '" transform="translate(' + x + ',' + y + ')">'
+        + partShape(pp.kind) + '</g>');
+      s.push('<text class="lbl" x="' + (x + 30) + '" y="' + (y - 8) + '">' + (pp.name || "") + ' ' + fmt(pp.value) + 'Ω</text>');
+      s.push('<text class="val' + (S.hl === k ? ' hot' : '') + '" x="' + (x + 30) + '" y="' + (y + 8) + '">'
+        + (S.closed ? fmt(cc.i) + 'A' : '') + '</text>');
+    }
+
+    /* 开关：底边中点 */
+    s.push(switchSvg((left + right) / 2, bot));
+  }
+
+  el.svg.innerHTML = s.join("");
+  el.svg.setAttribute("class", S.closed ? "on" : "");
+}
+
+/* 电池画在**竖直导线**上：极板是横线，长的是正极。
+   ⚠️ 不要用「画好横版再 rotate(90)」——文字会跟着转 90°，歪着没法读。
+   ⚠️ 也不要加 "+ / −" 小字：竖导线只有 2px 宽，字一放就压线，反而更乱。
+      长板 = 正极，这个约定初中课本上就有。 */
+function batterySvg(x, y){
+  return '<g transform="translate(' + x + ',' + y + ')">'
+    + '<path d="M-14-5H14" stroke="var(--ink)" stroke-width="2.8" fill="none"></path>'
+    + '<path d="M-7 5H7" stroke="var(--ink)" stroke-width="1.6" fill="none"></path>'
+    + '</g>';
+}
+
+function switchSvg(x, y){
+  /* 闭合：水平线；断开：抬起 24 度 */
+  var a = S.closed ? 0 : -24;
+  return '<g transform="translate(' + x + ',' + y + ')">'
+    + '<circle cx="-14" cy="0" r="2.6" fill="var(--ink)"></circle>'
+    + '<circle cx="14" cy="0" r="2.6" fill="var(--ink)"></circle>'
+    + '<path d="M-14 0 L14 0" stroke="var(--ink)" stroke-width="2" fill="none" '
+    + 'transform="rotate(' + a + ' -14 0)" style="transition:transform .22s"></path>'
+    + '<text class="lbl" x="0" y="20" text-anchor="middle">开关</text>'
+    + '</g>';
+}
+
+/* ---------- 界面 ---------- */
+
+function refresh(){
+  compute();
+  if (!S.autoFromModel) S.auto = buildSteps();
+
+  el.story.textContent = S.story;
+  el.rAll.textContent = fmt(S.R);
+  el.iAll.textContent = S.closed ? fmt(S.I) : "0";
+  el.sw.textContent = S.closed ? "断开开关" : "合上开关";
+
+  draw();
+}
+
+function load(src){
+  S.story   = src.story || "";
+  S.mode    = (src.mode === "parallel") ? "parallel" : "series";
+  S.voltage = Math.max(1, Number(src.voltage) || 6);
+  S.parts   = (Array.isArray(src.parts) ? src.parts : []).slice(0, 2).map(function(p){
+    return {
+      kind: (p.kind === "lamp" || p.kind === "battery") ? p.kind : "resistor",
+      value: Math.max(0.1, Number(p.value) || 1),
+      name: p.name || ""
+    };
+  });
+  if (!S.parts.length) {
+    S.parts = [{ kind:"resistor", value:2, name:"R1" }, { kind:"resistor", value:4, name:"R2" }];
+  }
+
+  S.closed = false;
+  S.stepAt = -1;
+  S.hl = null;
+  S.autoFromModel = Array.isArray(src.steps) && src.steps.length > 0;
+  S.auto = S.autoFromModel ? src.steps.slice(0, 5) : [];
+
+  el.step.disabled = false;
+  el.step.textContent = "讲一步";
+  talk(null);
+
+  refresh();
+}
+
+function talk(text){
+  if (!text) {
+    el.talk.className = "talk";
+    el.bubble.textContent = "按「合上开关」，看电流怎么走。";
+    return;
+  }
+  el.talk.className = "talk on";
+  el.bubble.textContent = text;
+}
+
+/* ---------- 事件 ---------- */
+
+el.sw.addEventListener("click", function(){
+  S.closed = !S.closed;
+  refresh();
+  if (S.closed) {
+    talk(S.mode === "series"
+      ? "开关一合，电流就沿着唯一的路走起来。注意看：每个元件的电流一样。"
+      : "开关一合，两条支路同时通电。注意看：两条支路的电压一样，电流各走各的。");
+  } else {
+    talk(null);
+  }
+});
+
+el.step.addEventListener("click", function(){
+  S.stepAt += 1;
+  if (S.stepAt >= S.auto.length) {
+    /* 讲完回到开头，允许反复听 */
+    S.stepAt = -1;
+    S.hl = null;
+    talk(null);
+    el.step.textContent = "讲一步";
+    draw();
+    return;
+  }
+  talk(S.auto[S.stepAt]);
+
+  /* 讲到最后一步时，让图上开始通电，话和图对上 */
+  if (S.stepAt >= S.auto.length - 1 && !S.closed) {
+    S.closed = true;
+    refresh();
+  } else {
+    draw();
+  }
+
+  if (S.stepAt >= S.auto.length - 1) el.step.textContent = "再讲一遍";
+});
+
+el.next.addEventListener("click", function(){
+  if (DATA) { DATA = null; preset = 0; load(DEFAULTS[0]); return; }
+  preset = (preset + 1) % DEFAULTS.length;
+  load(DEFAULTS[preset]);
+});
+
+/* ---------- 启动 ---------- */
+
+load(DATA || DEFAULTS[preset]);
+</script>
+</body>
+</html>

@@ -1169,6 +1169,19 @@ public class SettingsActivity extends AppActivity {
         model.setSingleLine(true);
         col.addView(model);
 
+        TextView go = new TextView(this);
+        go.setText("填入 OpenCode Go 端点（" + Config.GO_BASE + "）");
+        go.setTextColor(Theme.ACCENT);
+        go.setTextSize(Theme.T_TINY);
+        go.setPadding(0, dp(Theme.S3), 0, 0);
+        go.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                base.setText(Config.GO_BASE);
+                model.setText("deepseek-v4.1-flash");
+            }
+        });
+        col.addView(go);
+
         TextView tip = new TextView(this);
         tip.setText("填了 key 才能用。默认模型 " + Config.DEFAULT_MODEL
             + "（能看图、能读文件）。\n"

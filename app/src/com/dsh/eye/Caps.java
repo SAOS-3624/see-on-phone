@@ -111,7 +111,34 @@ final class Caps {
             // pro：没有视觉、不能读文件；搜索 / 读网页 / 工具 / 标题都还在
             return !(cap == CAP_VISION || cap == CAP_FILES);
         }
+        if (isTextOnlyModel(model)) {
+            // Go 网关上的纯文本模型（见 GO_TEXT_ONLY 注释）同样不能看图/读文件
+            return !(cap == CAP_VISION || cap == CAP_FILES);
+        }
         return true;
+    }
+
+    /**
+     * OpenCode Go 上 `modalities.input` **只有 text** 的模型。
+     *
+     * 来源：`GET https://opencode.ai/inference/go/v1/models` 的公开清单（2026-12-16 核对：
+     * deepseek-v4-pro / glm-5.3 / iceman-contributor-free / beam-contributor；hy3、hy4-preview
+     * 是早期清单里也标过纯文本的名字，留着无妨）。Go 上模型列表会更，但**这些已存在的纯文本
+     * 模型不会突然有视觉**；新增模型不在表里时仍按原宽松策略（发出去由服务端报错，有分类文案）。
+     */
+    private static final String[] GO_TEXT_ONLY = {
+        "deepseek-v4-pro", "glm-5.3", "hy3", "hy4-preview",
+        "beam-contributor", "iceman-contributor-free"
+    };
+
+    /** 纯文本模型：不能看图、不能读文件。名字按 Go 的公开清单收窄。 */
+    static boolean isTextOnlyModel(String model) {
+        if (model == null) return false;
+        String m = model.trim().toLowerCase(Locale.ROOT);
+        for (String s : GO_TEXT_ONLY) {
+            if (m.equals(s)) return true;
+        }
+        return false;
     }
 
     /** 是 pro 那一档吗（按 `-pro` 后缀放宽匹配，将来 v5-pro 自动继承限制）。 */

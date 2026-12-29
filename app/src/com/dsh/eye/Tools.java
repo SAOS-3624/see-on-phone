@@ -59,6 +59,8 @@ final class Tools {
         String memList();
         String memPreview();
         String tune(JSONObject args);
+        /** 打开一个可以上手操作的教具（全屏 WebView 页）。 */
+        String teach(JSONObject args);
     }
 
     private Tools() { }
@@ -80,6 +82,7 @@ final class Tools {
      */
     static String brief(String name) {
         if ("look".equals(name)) return "看一眼手机摄像头（抓几秒，拼成一张宫格给你）";
+        if ("teach".equals(name)) return "打开一个能拖能点的教具页（受力/电路/配平/分数/行程）";
         if ("tune".equals(name)) return "调自己的画质档位（糊了调清楚、贵了调省）";
         if ("memory_read".equals(name)) return "翻自己的长期记忆";
         if ("memory_write".equals(name)) return "往长期记忆里记一笔";
@@ -266,6 +269,39 @@ final class Tools {
             },
             new String[0]));
 
+        /**
+         * `teach`：开教具页。
+         *
+         * ## 为什么参数是 `tpl` + 一个 `data` 对象，而不是把字段摊平
+         *
+         * 五个模板的字段互相冲突（`parts` 在 circuit 里是元件数组，在 bar 里是"切成几份"）。
+         * 摊平只能给其中一个改名，模型就会在两边用错。收成一个 `data` 对象后，
+         * 每个模板的字段在自己的命名空间里，怎么写都不会串。
+         *
+         * ## 为什么描述里要塞字段表
+         *
+         * 模型不看代码，只看得见这段字。字段名给不全，它就会瞎猜（把 angle 猜成 degree），
+         * 模板拿到一堆不认识的键，画出来是默认图 —— 比不画更糟。
+         * 所以宁可每轮多花 150 token，也要把五个模板的字段写清楚。
+         */
+        arr.put(fn("teach",
+            "打开一个**能上手操作**的教具页（全屏），学生自己拖、自己点才真的懂。能用它就别用文字硬讲。\n"
+            + "先对号选模板，选不出就不开：\n"
+            + "  force   受力分析  {scene: ground|incline|hang|water, angle?, object:{name, shape: box|ball}, "
+            + "forces:[{kind: gravity|normal|friction|pull|buoyancy, value, dir?}]}\n"
+            + "  circuit 串并联    {mode: series|parallel, voltage, parts:[{kind: resistor|lamp, value, name}]}\n"
+            + "  charge  化学配平  {left:[Al,O2], right:[Al2O3], cond?}\n"
+            + "  bar     分数比例  {total, parts, take, unit}\n"
+            + "  run     行程      {scene: meet|chase, distance, a:{name,speed}, b:{name,speed}, unit?, timeUnit?}\n"
+            + "每个模板都要 story（一句话题干，20 字以内）。\n"
+            + "开了之后**正文还是要讲一句**（讲现在看图上哪一步），别只弹一个窗口不说话。\n"
+            + "**数值拿不准就别开** —— 画错的图比不给图更糟：学生会记住错的那张。",
+            new String[][] {
+                { "tpl",  "string", "模板名：force / circuit / charge / bar / run" },
+                { "data", "object", "这道题的数据，字段按上面模板的表填；一定要带 story" }
+            },
+            new String[] { "tpl", "data" }));
+
         arr.put(fn("memory_read",
             "翻自己的长期记忆（`/sdcard/Download/DSH-Go/memory/` 里的文件 + 人设）。"
             + "不传 name 就返回清单（文件名、大小、总 token）。",
@@ -352,6 +388,7 @@ final class Tools {
         try {
             if ("look".equals(name)) out = look(a, env);
             else if ("tune".equals(name)) out = env.tune(a);
+            else if ("teach".equals(name)) out = env.teach(a);
             else if ("memory_read".equals(name)) out = memRead(a, env);
             else if ("memory_write".equals(name)) out = memWrite(a, env);
             else if ("files".equals(name)) out = files(a, env);

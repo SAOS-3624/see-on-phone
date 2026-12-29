@@ -1134,8 +1134,11 @@ public class MainActivity extends AppActivity implements EyeService.Ui, Bubbles.
             int used = s != null ? s.contextTokens() : 0;
             int budget = c.ctxTokens();
             int pct = budget > 0 ? Math.round(used * 100f / budget) : 0;
+            String money = c.usesGo()
+                ? "额度 " + Cost.fmtShort(c.allowanceTotalUsd())
+                : Cost.fmtShort(c.costTotalUsd());
             return c.apiModel().replace("deepseek-", "")
-                + " · " + pct + "% · " + Cost.fmtShort(c.costTotalUsd());
+                + " · " + pct + "% · " + money;
         } catch (Throwable e) {
             return "";
         }
@@ -1171,10 +1174,25 @@ public class MainActivity extends AppActivity implements EyeService.Ui, Bubbles.
         int miss = Math.max(0, in - hit);
         int tools = r == null ? c.lastTools() : Cost.countTools(r.steps);
         double turn = r == null ? c.lastCostUsd() : r.costUsd;
+        double turnAllowance = r == null ? c.lastAllowanceUsd() : r.allowanceUsd;
+        boolean go = c.usesGo() || (r != null && r.billingSource != null
+            && (r.billingSource.startsWith("go") || "balance".equals(r.billingSource)));
+        boolean showAllowance = go || turnAllowance >= 0;
         boolean peak = r != null ? r.peak : Cost.peak(System.currentTimeMillis());
-        boolean hasTurn = in > 0 || out > 0 || turn > 0;
+        boolean hasTurn = in > 0 || out > 0 || turn > 0 || (showAllowance && turnAllowance > 0);
         double saved = Cost.savedByCache(c.apiModel(), hit, peak);
         String rate = in <= 0 ? "—" : Math.round(hit * 100f / in) + "%";
+        String moneyNow;
+        if (showAllowance) {
+            moneyNow = "本轮额度消耗 " + Cost.fmt(Math.max(0, turnAllowance)) + "\n";
+        } else {
+            moneyNow = "本轮花费 " + Cost.fmt(turn)
+                + (saved > 0 ? "（缓存省下 " + Cost.fmt(saved) + "）" : "") + "\n";
+        }
+        String moneyTotal = showAllowance
+            ? "累计额度消耗：" + Cost.fmt(c.allowanceTotalUsd())
+              + "（Go 订阅按 usage.opencode.allowance 累加，实际扣减以控制台为准）\n"
+            : "累计花费：" + Cost.fmt(c.costTotalUsd()) + "\n";
 
         String msg = "上下文：" + fmtNum(used) + " / " + fmtNum(budget)
             + "（" + pct + "%）\n"
@@ -1183,11 +1201,14 @@ public class MainActivity extends AppActivity implements EyeService.Ui, Bubbles.
                   + "　· 缓存命中 " + fmtNum(hit) + "　· 未命中 " + fmtNum(miss)
                   + "　· 命中率 " + rate + "\n"
                   + "本轮输出 " + fmtNum(out) + " · 工具 " + tools + " 次\n"
-                  + "本轮花费 " + Cost.fmt(turn)
-                  + (saved > 0 ? "（缓存省下 " + Cost.fmt(saved) + "）" : "") + "\n")
+                  + moneyNow)
             + "累计：输入 " + fmtNum(c.sumIn()) + "（命中 " + fmtNum(c.sumHit()) + "）"
             + " · 输出 " + fmtNum(c.sumOut()) + "\n"
-            + "累计花费：" + Cost.fmt(c.costTotalUsd()) + "\n\n"
+            + moneyTotal + "\n"
+            + (showAllowance
+                ? "Go 订阅：usage.cost 在限额内为 0，这里改看 usage.opencode.allowance（美元等值额度）。\n"
+                  + "完整用量可查 GET /inference/go/v1/usage（rolling/weekly/monthly 百分比）。\n"
+                : "")
             + "按官方牌价（" + (peak ? "高峰价" : "空闲价") + "）：\n"
             + "flash 命中 $0.003 / 未命中 $0.15 / 输出 $0.60（每百万）\n"
             + "pro 命中 $0.022 / 未命中 $0.66 / 输出 $1.98\n"
@@ -1196,7 +1217,7 @@ public class MainActivity extends AppActivity implements EyeService.Ui, Bubbles.
             + "一轮里多次工具往返是逐轮累加的（以前只算最后一轮，会低报）。";
 
         new android.app.AlertDialog.Builder(this)
-            .setTitle("上下文与花费")
+            .setTitle(showAllowance ? "上下文与额度" : "上下文与花费")
             .setMessage(msg)
             .setPositiveButton("知道了", null)
             .show();

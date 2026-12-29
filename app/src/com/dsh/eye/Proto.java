@@ -85,5 +85,9 @@ final class Proto {
         boolean web;
         /** 本轮估算花费（美元，见 {@link Cost}）。 */
         double costUsd;
+        /** OpenCode Go：本轮各请求 opencode.allowance 之和（美元等值）；-1 = 端点没报。 */
+        double allowanceUsd = -1;
+        /** OpenCode Go：usage.opencode.billing_source（free/balance/go/go-plus/byok）。 */
+        String billingSource = "";
     }
 }

@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="color-scheme" content="light">
+<title>配平</title>
+<!--
+  「配平」教具 · 化学方程式配平
+
+  ## 为什么这题必须"动"
+
+  配平的本质是"两边原子数相等"。学生最常见的错是**只看一边**：
+  调了左边忘了右边，或者干脆背系数。
+
+  所以这里只有一件事反复做：**改一个系数 → 两边的原子数立刻跟着变**。
+  改对了变蓝，改错了变橙，看一眼就知道。
+
+  ## 和 bar 是同一个道理
+
+  bar 是"整体切成几份"，charge 是"两边一样多"——都是**守恒**。
+  这也是为什么它值得做成模板：初中配平题千变万化，本质都是这一件事。
+
+  ## 排版用 HTML 而不是 SVG
+
+  化学式要上下标（Al₂O₃）、要不规则换行、字号要跟系统走。
+  这些用 HTML 排版最省事，SVG 里手摆文字反而难看。
+  **模板不一定非要用 SVG**——用什么取决于内容。
+-->
+<style>
+  :root{
+    --paper:#FBF8F2;
+    --ink:#221F1A;
+    --mute:#8B8477;
+    --line:#DCD4C5;
+    --blue:#185FA5;
+    --blue-soft:#E6F1FB;
+    --warm:#C2410C;
+    --warm-soft:#FAECE7;
+  }
+
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; }
+
+  body{
+    margin:0;
+    padding:max(16px,env(safe-area-inset-top)) 18px max(14px,env(safe-area-inset-bottom));
+    background:var(--paper); color:var(--ink);
+    font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+    display:flex; flex-direction:column; gap:10px;
+    user-select:none; overscroll-behavior:none;
+    -webkit-font-smoothing:antialiased;
+    font-variant-numeric:tabular-nums;
+  }
+
+  header{ display:flex; align-items:flex-start; gap:10px; }
+  .story{ flex:1; font-size:16px; line-height:1.5; font-weight:500; }
+
+  .next{
+    flex:0 0 auto; min-width:74px; height:36px; padding:0 14px;
+    border:1.5px solid var(--line); border-radius:18px;
+    background:#fff; color:var(--mute);
+    font-size:13px; font-family:inherit; cursor:pointer;
+    transition:transform .12s, background .15s;
+  }
+  .next:active{ transform:scale(.95); background:#EBE4D6; }
+
+  .stage{
+    flex:1 1 auto; min-height:0;
+    display:flex; flex-direction:column; gap:10px;
+    border-radius:16px; background:#fff;
+    border:1.5px solid var(--line);
+    padding:12px;
+  }
+
+  /* ---------------- 方程式 ---------------- */
+
+  .eq{
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:center;
+    gap:2px 4px; padding:6px 0 2px;
+    /* 字号由脚本按"总字数"算，写死会在四五个物质的题上挤成两行 */
+    font-size:24px; line-height:1.4; font-weight:500;
+  }
+
+  .term{ display:inline-flex; align-items:center; gap:3px; }
+
+  .coef{
+    width:1.45em; height:1.45em; margin-right:1px;
+    border:1.5px solid var(--line); border-radius:9px;
+    background:#fff; color:var(--ink);
+    font-size:.68em; font-weight:600; font-family:inherit;
+    cursor:pointer; line-height:1;
+    transition:transform .12s, background .15s, border-color .15s, color .15s;
+  }
+  .coef:active{ transform:scale(.92); }
+  .coef.ok{ border-color:#BBD6EF; color:var(--blue); background:var(--blue-soft); }
+  .coef.bad{ border-color:#F3C8B4; color:var(--warm); background:var(--warm-soft); }
+
+  .sub{ font-size:.55em; vertical-align:-.26em; letter-spacing:0; }
+
+  .op{ color:var(--mute); font-size:22px; margin:0 3px; }
+  .arrow{ position:relative; color:var(--mute); font-size:24px; margin:0 4px; }
+  /* 反应条件浮在箭头上方：写在箭头中间会白白撑宽 60px，窄屏上直接换行 */
+  .cond{
+    position:absolute; top:-13px; left:50%; transform:translateX(-50%);
+    font-size:10px; color:var(--mute); white-space:nowrap; font-weight:400;
+  }
+
+  .hintline{ text-align:center; font-size:13px; color:var(--mute); margin-top:-4px; }
+
+  /* ---------------- 原子账 ---------------- */
+
+  .atoms{ width:100%; border-collapse:collapse; font-size:15px; }
+  .atoms th{
+    font-weight:400; font-size:12px; color:var(--mute);
+    padding:4px 2px; text-align:center;
+  }
+  .atoms td{
+    padding:7px 2px; text-align:center;
+    border-top:1px solid var(--line);
+    transition:color .2s, background .2s;
+  }
+  .atoms td.el{ text-align:left; padding-left:14px; font-weight:500; }
+  .atoms tr.even td{ color:var(--blue); }
+  .atoms tr.even td.el{ font-weight:600; }
+  .atoms tr.odd td:last-child, .atoms tr.odd td:nth-child(3){ color:var(--warm); }
+  .atoms td.mark{ width:26px; font-size:13px; }
+
+  /* ---------------- 读数 ---------------- */
+
+  .readout{ display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 10px; }
+  .readout .k{ font-size:13px; color:var(--mute); }
+  .readout b{ font-size:24px; font-weight:600; }
+  .readout b.blue{ color:var(--blue); }
+  .readout i{ font-style:normal; font-size:14px; color:var(--mute); }
+  .readout .tag{
+    margin-left:auto; font-size:12px; padding:3px 9px; border-radius:9px;
+    background:var(--warm-soft); color:#7A2A0D;
+  }
+  .readout .tag.ok{ background:var(--blue-soft); color:#0C3C66; }
+
+  /* ---------------- 气泡 ---------------- */
+
+  .talk{ flex:1 1 auto; min-height:64px; display:flex; align-items:center; justify-content:center; }
+  .bubble{
+    margin:0; max-width:96%;
+    font-size:14px; line-height:1.6; color:var(--mute); text-align:center;
+    border-radius:14px;
+    transition:background .22s, color .22s, padding .22s, font-size .22s;
+  }
+  .talk.on .bubble{
+    padding:15px 17px; background:var(--blue-soft); color:#0C3C66;
+    font-size:16px; line-height:1.65; text-align:left;
+  }
+
+  /* ---------------- 按钮 ---------------- */
+
+  .actions{ display:flex; gap:10px; }
+  .btn{
+    flex:1; height:52px; border:none; border-radius:14px;
+    font-size:16px; font-weight:500; font-family:inherit; cursor:pointer;
+    transition:transform .12s, opacity .15s;
+  }
+  .btn:active{ transform:scale(.97); }
+  .btn.primary{ background:var(--ink); color:#fff; }
+  .btn.ghost{ background:#fff; border:1.5px solid var(--line); color:var(--ink); }
+  .btn[disabled]{ opacity:.4; cursor:default; }
+
+  @media (prefers-reduced-motion: reduce){
+    .btn,.next,.bubble,.coef{ transition:none !important; }
+  }
+</style>
+</head>
+<body>
+
+  <header>
+    <div class="story" id="story">铝在氧气中燃烧，生成氧化铝。把系数配上。</div>
+    <button class="next" id="next" type="button">换一道</button>
+  </header>
+
+  <div class="stage">
+    <div class="eq" id="eq"></div>
+    <div class="hintline" id="hintline">点方框里的数字改系数</div>
+
+    <table class="atoms" id="atoms"></table>
+
+    <div class="readout">
+      <span class="k">元素</span><b id="nEl">2</b><i>种</i>
+      <span class="k" style="margin-left:6px">不平</span><b id="nBad">2</b><i>种</i>
+      <span class="tag" id="state">还没配平</span>
+    </div>
+
+    <div class="talk" id="talk">
+      <p class="bubble" id="bubble">点方框里的数字，把两边的原子数调成一样。</p>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button class="btn ghost" id="step" type="button">讲一步</button>
+    <button class="btn primary" id="done" type="button">检查一下</button>
+  </div>
+
+<script>
+/* ==================================================================
+   数据（App 注入 window.TEACH_DATA）：
+
+   {
+     story: "铝在氧气中燃烧，生成氧化铝。",
+     left:  ["Al", "O2"],
+     right: ["Al2O3"],
+     cond: "点燃",              // 可选，写在箭头上方
+     answer: [4, 3, 2]          // 可选；有就能"看答案"
+   }
+
+   化学式写法：元素符号 + 可选数字，支持括号（Ca(OH)2）。
+   系数一律从 1 开始，学生自己点。
+   ================================================================== */
+
+var DEFAULTS = [
+  {
+    story: "铝在氧气中燃烧，生成氧化铝。",
+    left: ["Al", "O2"], right: ["Al2O3"], cond: "点燃",
+    answer: [4, 3, 2]
+  },
+  {
+    story: "氢气在氧气中燃烧，生成水。",
+    left: ["H2", "O2"], right: ["H2O"], cond: "点燃",
+    answer: [2, 1, 2]
+  },
+  {
+    story: "甲烷完全燃烧，生成二氧化碳和水。",
+    left: ["CH4", "O2"], right: ["CO2", "H2O"], cond: "点燃",
+    answer: [1, 2, 1, 2]
+  },
+  {
+    story: "铁和硫酸铜溶液反应，生成硫酸亚铁和铜。",
+    left: ["Fe", "CuSO4"], right: ["FeSO4", "Cu"],
+    answer: [1, 1, 1, 1]
+  }
+];
+
+var DATA = (typeof window !== "undefined" && window.TEACH_DATA) ? window.TEACH_DATA : null;
+var preset = 0;
+
+var el = {
+  story: document.getElementById("story"),
+  next:  document.getElementById("next"),
+  eq:    document.getElementById("eq"),
+  hintline: document.getElementById("hintline"),
+  atoms: document.getElementById("atoms"),
+  nEl:   document.getElementById("nEl"),
+  nBad:  document.getElementById("nBad"),
+  state: document.getElementById("state"),
+  talk:  document.getElementById("talk"),
+  bubble:document.getElementById("bubble"),
+  step:  document.getElementById("step"),
+  done:  document.getElementById("done")
+};
+
+var S = {
+  story:"", left:[], right:[], cond:"", answer:null,
+  coef:[],              // 左边 n 个 + 右边 m 个系数
+  parsed:{},            // 每个化学式的元素组成
+  bad:[],               // 没配平的元素
+  stepAt:-1,
+  checked:false
+};
+
+/* ---------- 化学式解析 ---------- */
+
+function parse(formula){
+  var counts = {};
+  var stack = [counts];
+
+  function num(str, i){
+    var s = "";
+    while (i < str.length && /[0-9]/.test(str[i])) { s += str[i]; i += 1; }
+    return { v: s === "" ? 1 : parseInt(s, 10), i: i };
+  }
+
+  var i = 0;
+  while (i < formula.length) {
+    var c = formula[i];
+    if (c === "(") {
+      var o = {};
+      stack.push(o);
+      i += 1;
+    } else if (c === ")") {
+      var sub = stack.pop();
+      i += 1;
+      var n = num(formula, i);
+      i = n.i;
+      var top = stack[stack.length - 1];
+      for (var k in sub) top[k] = (top[k] || 0) + sub[k] * n.v;
+    } else if (/[A-Z]/.test(c)) {
+      var sym = c;
+      i += 1;
+      while (i < formula.length && /[a-z]/.test(formula[i])) { sym += formula[i]; i += 1; }
+      var m = num(formula, i);
+      i = m.i;
+      var cur = stack[stack.length - 1];
+      cur[sym] = (cur[sym] || 0) + m.v;
+    } else {
+      i += 1;                    // 跳过 + 、空格这些
+    }
+  }
+  return counts;
+}
+
+/* 化学式 → HTML（数字变下标） */
+function pretty(formula){
+  return formula.replace(/([0-9]+)/g, '<span class="sub">$1</span>')
+                .replace(/\(/g, "(").replace(/\)/g, ")");
+}
+
+/* ---------- 计算 ---------- */
+
+function compute(){
+  var L = {}, R = {};
+  var all = {};
+
+  S.left.forEach(function(f, i){
+    var p = S.parsed[f] || (S.parsed[f] = parse(f));
+    for (var k in p) {
+      L[k] = (L[k] || 0) + p[k] * S.coef[i];
+      all[k] = 1;
+    }
+  });
+
+  var off = S.left.length;
+  S.right.forEach(function(f, j){
+    var p = S.parsed[f] || (S.parsed[f] = parse(f));
+    for (var k in p) {
+      R[k] = (R[k] || 0) + p[k] * S.coef[off + j];
+      all[k] = 1;
+    }
+  });
+
+  var els = Object.keys(all).sort();
+  S.bad = els.filter(function(k){ return (L[k] || 0) !== (R[k] || 0); });
+  return { els: els, L: L, R: R };
+}
+
+/* ---------- 画 ---------- */
+
+function draw(){
+  var res = compute();
+  var out = [];
+
+  function term(formula, idx){
+    var cls = "coef";
+    if (S.checked) cls += " " + (S.bad.length === 0 ? "ok" : "bad");
+    var p = S.parsed[formula] || (S.parsed[formula] = parse(formula));
+    /* 这个物质所含元素是否全平了 —— 平了点亮，没平不动 */
+    var okHere = true;
+    for (var k in p) if (S.bad.indexOf(k) >= 0) okHere = false;
+    return '<span class="term">'
+      + '<button class="' + (okHere && S.bad.length ? "coef ok" : cls) + '" data-i="' + idx + '">' + S.coef[idx] + '</button>'
+      + pretty(formula)
+      + '</span>';
+  }
+
+  S.left.forEach(function(f, i){
+    if (i) out.push('<span class="op">+</span>');
+    out.push(term(f, i));
+  });
+
+  out.push('<span class="arrow">' + (S.cond ? '<span class="cond">' + S.cond + '</span>' : "") + '→</span>');
+
+  S.right.forEach(function(f, j){
+    if (j) out.push('<span class="op">+</span>');
+    out.push(term(f, S.left.length + j));
+  });
+
+  el.eq.innerHTML = out.join("");
+
+  /* 自适应字号：方程式越长，字越小。
+     不算这个的话，"CH4 + 2O2 → CO2 + 2H2O" 这种五个物质的题会挤成三行。
+     **这一步不让模型管**——它能推的东西就别让它填，填错还得回来查。 */
+  var chars = 0;
+  S.left.concat(S.right).forEach(function(f){ chars += f.length; });
+  chars += (S.coef.length - 1) * 2 + 4;      // 加号、箭头、系数框占位
+  var fs = chars <= 12 ? 24 : (chars <= 18 ? 20 : (chars <= 24 ? 18 : 15));
+  el.eq.style.fontSize = fs + "px";
+
+  /* 原子账 */
+  var rows = ['<tr><th></th><th>左边</th><th>右边</th><th></th></tr>'];
+  res.els.forEach(function(k){
+    var l = res.L[k] || 0, r = res.R[k] || 0;
+    var even = (l === r);
+    rows.push('<tr class="' + (even ? "even" : "odd") + '">'
+      + '<td class="el">' + k + '</td>'
+      + '<td>' + l + '</td>'
+      + '<td>' + r + '</td>'
+      + '<td class="mark">' + (even ? "✓" : "✗") + '</td>'
+      + '</tr>');
+  });
+  el.atoms.innerHTML = rows.join("");
+
+  el.nEl.textContent = res.els.length;
+  el.nBad.textContent = S.bad.length;
+  el.state.textContent = S.bad.length === 0 ? "配平了" : ("还差 " + S.bad.length + " 种");
+  el.state.className = "tag" + (S.bad.length === 0 ? " ok" : "");
+
+  /* 数字框绑事件 */
+  Array.prototype.forEach.call(el.eq.querySelectorAll(".coef"), function(b){
+    b.addEventListener("click", function(){
+      var i = parseInt(b.getAttribute("data-i"), 10);
+      S.coef[i] = S.coef[i] >= 9 ? 1 : S.coef[i] + 1;
+      S.checked = true;
+      draw();
+      if (compute().bad.length === 0) {
+        talk("两边原子数一样了——这就是配平。");
+      }
+    });
+  });
+}
+
+function talk(text){
+  if (!text) {
+    el.talk.className = "talk";
+    el.bubble.textContent = "点方框里的数字，把两边的原子数调成一样。";
+    return;
+  }
+  el.talk.className = "talk on";
+  el.bubble.textContent = text;
+}
+
+/* ---------- 自动提示（模板自己算，不问模型） ---------- */
+
+function buildSteps(){
+  var res = compute();
+  var out = [];
+
+  var leftDesc = res.els.map(function(k){ return res.L[k] + " 个 " + k; }).join("、");
+  var rightDesc = res.els.map(function(k){ return res.R[k] + " 个 " + k; }).join("、");
+
+  out.push("先数左边的原子：" + leftDesc + "。");
+  out.push("再数右边：" + rightDesc + "。");
+
+  if (S.bad.length === 0) {
+    out.push("两边完全一样，已经配平了。配平只改系数，化学式一个字母都不能改。");
+  } else {
+    var k = S.bad[0];
+    var l = res.L[k] || 0, r = res.R[k] || 0;
+    out.push(k + " 没对上：左边 " + l + " 个，右边 " + r + " 个。"
+      + "先只盯着它——调含 " + k + " 的那个物质的系数，别一次改好几个。");
+  }
+  return out;
+}
+
+/* ---------- 载入 ---------- */
+
+function load(src){
+  S.story = src.story || "";
+  S.left  = (Array.isArray(src.left) ? src.left : ["H2", "O2"]).slice(0, 3);
+  S.right = (Array.isArray(src.right) ? src.right : ["H2O"]).slice(0, 3);
+  S.cond = src.cond || "";
+  S.answer = Array.isArray(src.answer) ? src.answer : null;
+  S.parsed = {};
+  S.coef = [];
+  var n = S.left.length + S.right.length;
+  for (var i = 0; i < n; i += 1) S.coef.push(1);
+  S.stepAt = -1;
+  S.checked = false;
+
+  el.story.textContent = S.story;
+  el.step.disabled = false;
+  el.step.textContent = "讲一步";
+  el.done.textContent = "检查一下";
+  el.hintline.textContent = "点方框里的数字改系数";
+  talk(null);
+  draw();
+}
+
+/* ---------- 事件 ---------- */
+
+el.step.addEventListener("click", function(){
+  var steps = buildSteps();
+  S.stepAt += 1;
+  if (S.stepAt >= steps.length) {
+    S.stepAt = -1;
+    talk(null);
+    el.step.textContent = "讲一步";
+    return;
+  }
+  talk(steps[S.stepAt]);
+  if (S.stepAt === steps.length - 1) el.step.textContent = "再讲一遍";
+});
+
+el.done.addEventListener("click", function(){
+  var res = compute();
+  if (res.bad.length === 0) {
+    talk("对，两边原子数一样。配平成功。");
+    S.checked = true;
+    draw();
+    return;
+  }
+  if (S.answer && S.answer.length === S.coef.length) {
+    talk("先别急着看答案——你只差 " + res.bad.length + " 种元素。再看一眼 " + res.bad[0] + "。");
+  } else {
+    talk("还差 " + res.bad.length + " 种元素没对上，再看看 " + res.bad[0] + "。");
+  }
+  S.checked = true;
+  draw();
+});
+
+el.next.addEventListener("click", function(){
+  if (DATA) { DATA = null; preset = 0; load(DEFAULTS[0]); return; }
+  preset = (preset + 1) % DEFAULTS.length;
+  load(DEFAULTS[preset]);
+});
+
+/* ---------- 启动 ---------- */
+
+load(DATA || DEFAULTS[preset]);
+</script>
+</body>
+</html>

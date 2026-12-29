@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageFormat;
+import android.graphics.SurfaceTexture;
 import android.graphics.Matrix;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -70,6 +71,15 @@ final class CameraEngine {
     private CameraCaptureSession session;
     private ImageReader reader;
     private Surface previewSurface;
+    /**
+     * 假预览 target（只有 SurfaceTexture、没有界面）。
+     *
+     * HarmonyOS 4.3 / Mate 70 Pro+ 等机型上，会话只要 **ImageReader(JPEG) 一个 target**
+     * 就不出帧（dumpsys: ACTIVE / Frames produced: 0）。挂一个 dummy preview 后恢复正常。
+     * 有真实预览时仍用真实预览。
+     */
+    private SurfaceTexture dummyTexture;
+    private Surface dummySurface;
     /** 预览 Surface 是否真的进了当前会话 —— 界面靠这个判断"还要不要再挂一次" */
     private volatile boolean previewInSession;
 
@@ -269,6 +279,8 @@ final class CameraEngine {
         try { if (session != null) { session.close(); session = null; } } catch (Throwable ignored) { }
         try { if (dev != null) { dev.close(); dev = null; } } catch (Throwable ignored) { }
         try { if (reader != null) { reader.close(); reader = null; } } catch (Throwable ignored) { }
+        try { if (dummySurface != null) { dummySurface.release(); dummySurface = null; } } catch (Throwable ignored) { }
+        try { if (dummyTexture != null) { dummyTexture.release(); dummyTexture = null; } } catch (Throwable ignored) { }
     }
 
     private void retryLater() {
@@ -336,13 +348,32 @@ final class CameraEngine {
         }
     };
 
+    /**
+     * 会话里要挂的"预览" target：有真实预览 Surface 就用它，否则给一个假预览。
+     * 见 {@link #dummySurface} 的说明 —— 不能只挂 ImageReader(JPEG)。
+     */
+    private Surface previewTarget() {
+        Surface pv = previewSurface;
+        if (pv != null && pv.isValid()) return pv;
+        try {
+            if (dummySurface == null || !dummySurface.isValid()) {
+                if (dummyTexture == null) dummyTexture = new SurfaceTexture(0);
+                dummyTexture.setDefaultBufferSize(640, 480);
+                dummySurface = new Surface(dummyTexture);
+            }
+            return dummySurface;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
     private void createSession() {
         if (dev == null || reader == null) return;
         try { if (session != null) { session.close(); session = null; } } catch (Throwable ignored) { }
 
         List<Surface> outs = new ArrayList<Surface>();
         outs.add(reader.getSurface());
-        Surface pv = previewSurface;
+        Surface pv = previewTarget();
         if (pv != null && pv.isValid()) outs.add(pv);
         previewInSession = outs.size() > 1;
 
@@ -376,7 +407,7 @@ final class CameraEngine {
         try {
             CaptureRequest.Builder b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             b.addTarget(reader.getSurface());
-            Surface pv = previewSurface;
+            Surface pv = previewTarget();
             if (pv != null && pv.isValid()) b.addTarget(pv);
             b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
             /**

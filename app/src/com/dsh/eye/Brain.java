@@ -63,6 +63,35 @@ import java.util.TreeMap;
  */
 final class Brain {
 
+    /**
+     * OpenCode Go（`opencode.ai`）那组订阅制网关的协议头 —— 第一版只做"能被认得"。
+     *
+     * 对方文档要求带自己的 User-Agent，并带一个稳定的会话 id（`x-opencode-session`）
+     * 以便路由与 prompt 缓存命中。两样都不影响鉴权，但不带会**静默劣化**：缓存打不中，
+     * 排障时还被当成通用 SDK 流量。
+     *
+     * 判定只看请求 URL 的 host —— 不在设置里再加一个 provider 开关：base 写成什么就是什么，
+     * 两处各存一份只会不一致。能力位收窄与计费口径是后续两步（见 issue #1）。
+     */
+    private static boolean isGoHost(String url) {
+        return url != null && url.toLowerCase(java.util.Locale.ROOT).contains("opencode.ai");
+    }
+
+    /** 最近一次请求属于哪个会话：x-opencode-session 用它（来自 Config.convId()）。 */
+    private static volatile String convHint = "";
+
+    private static void noteConv(Config cfg) {
+        String id = cfg == null ? null : cfg.convId();
+        convHint = id == null ? "" : id;
+    }
+
+    private static void applyGoHeaders(HttpURLConnection c, String url) {
+        if (!isGoHost(url)) return;
+        String v = BuildConfig.version();
+        c.setRequestProperty("User-Agent", "SeeOnPhone/" + (v == null || v.length() == 0 ? "0" : v));
+        if (convHint.length() > 0) c.setRequestProperty("x-opencode-session", convHint);
+    }
+
     /** 一次工具调用。`args` 是**原始 JSON 字符串**（官方就是字符串，别再包一层）。 */
     static final class Call {
         String id;
@@ -141,6 +170,7 @@ final class Brain {
         EyeLog.w("brain", "chat think=" + think + " msgs=" + messages.length()
             + " tools=" + (tools == null ? 0 : tools.length())
             + " max=" + maxTokens + " chars=" + body.toString().length());
+        noteConv(cfg);
         String raw = post(cfg.apiBase(), cfg.apiKey(), body.toString(),
             // 大上下文要等更久：1M token 的输入光服务端预填就要几十秒。
             // 只在请求变大时**放宽**，绝不放宽普通过程的设置值。
@@ -361,10 +391,15 @@ final class Brain {
         if (q.length() > 200) q = q.substring(0, 200);
         if (cfg == null) return "{\"error\":\"没有配置，搜不了\"}";
         if (q.length() == 0) return "{\"error\":\"没给搜索词\"}";
+        if (isGoHost(cfg.apiBase())) {
+            // Go 网关不提供官方 `/v1/tools/search`（issue #1）；明确回错，不静默失败
+            return "{\"error\":\"unsupported-on-host：OpenCode Go 不提供服务端搜索；请切回 DeepSeek 官方端点。\",\"code\":\"unsupported-on-host\"}";
+        }
         long t0 = System.currentTimeMillis();
         try {
             JSONObject req = new JSONObject();
             req.put("query", q);
+            noteConv(cfg);
             String raw = postUrl(trimSlash(cfg.apiBase()) + "/v1/tools/search",
                 cfg.apiKey(), req.toString(), 10_000, 25_000);
             JSONObject o = new JSONObject(raw);
@@ -433,10 +468,14 @@ final class Brain {
         if (!(u.startsWith("http://") || u.startsWith("https://"))) {
             return "{\"error\":\"只支持 http/https 链接\"}";
         }
+        if (isGoHost(cfg.apiBase())) {
+            return "{\"error\":\"unsupported-on-host：OpenCode Go 不提供服务端读网页；请切回 DeepSeek 官方端点。\",\"code\":\"unsupported-on-host\"}";
+        }
         long t0 = System.currentTimeMillis();
         try {
             JSONObject req = new JSONObject();
             req.put("url", u);
+            noteConv(cfg);
             String raw = postUrl(trimSlash(cfg.apiBase()) + "/v1/tools/fetch",
                 cfg.apiKey(), req.toString(), 10_000, 30_000);
             JSONObject o = new JSONObject(raw);
@@ -578,6 +617,7 @@ final class Brain {
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             c.setRequestProperty("Authorization", "Bearer " + key);
             c.setRequestProperty("Accept", "application/json");
+            applyGoHeaders(c, url);
             OutputStream out = c.getOutputStream();
             out.write(body.getBytes("UTF-8"));
             out.close();
@@ -672,6 +712,13 @@ final class Brain {
          * 全未命中算（高估，不会低报）。
          */
         int cachedTokens;
+        /**
+         * OpenCode Go：`usage.opencode.allowance`（本次请求计入月度额度的美元等值，见 issue #1）。
+         * 端点没报时保持 -1 —— 不能当成 0，否则看起来"额度没消耗"。
+         */
+        double openAllowance = -1;
+        /** OpenCode Go：`usage.opencode.billing_source`（free/balance/go/go-plus/byok）。 */
+        String billingSource = "";
     }
 
     /**
@@ -755,10 +802,14 @@ final class Brain {
         long thinkFrom;
         long thinkMs;
         boolean thinkDone;
+        /** OpenCode Go 的 usage.opencode 字段（见 StreamResult）。 */
+        double openAllowance = -1;
+        String billingSource = "";
     }
 
     private static StreamResult streamBody(Config cfg, JSONObject body, StreamCb cb)
             throws Exception {
+        noteConv(cfg);
         StreamResult out = new StreamResult();
         Acc acc = new Acc();
         StringBuilder rawAll = new StringBuilder();
@@ -775,6 +826,7 @@ final class Brain {
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             c.setRequestProperty("Authorization", "Bearer " + cfg.apiKey());
             c.setRequestProperty("Accept", "text/event-stream");
+            applyGoHeaders(c, url);
             OutputStream o = c.getOutputStream();
             o.write(body.toString().getBytes("UTF-8"));
             o.close();
@@ -867,6 +919,8 @@ final class Brain {
         out.promptTokens = acc.promptTokens;
         out.completionTokens = acc.completionTokens;
         out.cachedTokens = acc.cachedTokens;
+        out.openAllowance = acc.openAllowance;
+        out.billingSource = acc.billingSource;
     }
 
     /**
@@ -889,6 +943,24 @@ final class Brain {
             return Math.max(0, d.optInt("cached_tokens", 0));
         }
         return -1;
+    }
+
+    /**
+     * 读 `usage.opencode`（OpenCode Go 的计费扩展，见官方文档「费用明细」）：
+     *   - `billing_source`：free / balance / go / go-plus / byok；
+     *   - `allowance`：仅 Go 适用，本次请求计入月度用量上限的**美元等值**（限额内 `cost` 为 0）。
+     * 形状不对/缺字段就保持原值（allowance 保持 -1 = 没读到），绝不猜。
+     */
+    private static void absorbOpenUsage(JSONObject usage, double[] allowanceOut, String[] sourceOut) {
+        if (usage == null) return;
+        JSONObject oc = usage.optJSONObject("opencode");
+        if (oc == null) return;
+        if (oc.has("allowance") && !oc.isNull("allowance")) {
+            double a = oc.optDouble("allowance", Double.NaN);
+            if (!Double.isNaN(a) && a >= 0) allowanceOut[0] = a;
+        }
+        String bs = oc.optString("billing_source", "");
+        if (bs != null && bs.length() > 0) sourceOut[0] = bs;
     }
 
     /**
@@ -924,6 +996,11 @@ final class Brain {
             acc.completionTokens = usage.optInt("completion_tokens", acc.completionTokens);
             int hit = cachedTokensOf(usage);
             if (hit >= 0) acc.cachedTokens = hit;
+            double[] a = { acc.openAllowance };
+            String[] bs = { acc.billingSource };
+            absorbOpenUsage(usage, a, bs);
+            acc.openAllowance = a[0];
+            acc.billingSource = bs[0];
         }
 
         JSONArray ch = o.optJSONArray("choices");
@@ -1158,6 +1235,11 @@ final class Brain {
                 out.completionTokens = usage.optInt("completion_tokens", 0);
                 int hit = cachedTokensOf(usage);
                 if (hit >= 0) out.cachedTokens = hit;
+                double[] a = { out.openAllowance };
+                String[] bs = { out.billingSource };
+                absorbOpenUsage(usage, a, bs);
+                out.openAllowance = a[0];
+                out.billingSource = bs[0];
             }
             JSONArray ch = o.optJSONArray("choices");
             if (ch == null || ch.length() == 0) return;
@@ -1195,6 +1277,7 @@ final class Brain {
      */
     static JSONObject upload(Config cfg, File f, String filename, String purpose, ProgressCb cb)
             throws Exception {
+        noteConv(cfg);
         if (f == null || !f.exists()) throw new java.io.FileNotFoundException("文件不存在");
         String name = filename == null || filename.length() == 0 ? f.getName() : filename;
         // 双引号会破坏 header：换成单引号（文件名本身是给人看的，不影响 file_id）
@@ -1227,6 +1310,7 @@ final class Brain {
             c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
             c.setRequestProperty("Authorization", "Bearer " + cfg.apiKey());
             c.setRequestProperty("Accept", "application/json");
+            applyGoHeaders(c, url);
 
             long started = System.currentTimeMillis();
             OutputStream o = c.getOutputStream();
@@ -1295,6 +1379,7 @@ final class Brain {
             // thinking=disabled + temperature（思考开着 temperature 无效，这条要它生效）
             JSONObject body = assemble(cfg.apiModel(), 24, msgs, false,
                 false, null, true, null, false);
+            noteConv(cfg);
             String resp = post(cfg.apiBase(), cfg.apiKey(), body.toString(), 3_000, 3_000);
             Resp r = parse(resp);
             return clean(r.text);
@@ -1339,6 +1424,7 @@ final class Brain {
             msgs.put(new JSONObject().put("role", "user").put("content", oldText));
             JSONObject body = assemble(cfg.apiModel(), Math.max(300, maxChars * 2), msgs, false,
                 false, null, true, null, false);
+            noteConv(cfg);
             String resp = post(cfg.apiBase(), cfg.apiKey(), body.toString());
             Resp r = parse(resp);
             String content = r.text == null ? "" : r.text.trim();

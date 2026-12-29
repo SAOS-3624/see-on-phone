@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="color-scheme" content="light">
+<title>走一走</title>
+<!--
+  「走一走」教具 · 行程问题（相遇 / 追及）
+
+  一份模板，无限道题：题目写成 window.TEACH_DATA 注入，格式见 teach/PROMPT.md。
+
+  为什么这个题必须"动"：
+    "距离在变小"这件事，静态图画不出来。孩子看到两个点越走越近、
+    上面的数字一直往下掉，才第一次真的明白"相遇"不是算出来的，是走出来的。
+
+  设计约束同 bar.html：零外链 / 390 宽不滚动 / 触控 ≥44px / 只动 transform 和 left。
+-->
+<style>
+  :root{
+    --paper:#FBF8F2;
+    --ink:#221F1A;
+    --mute:#8B8477;
+    --line:#DCD4C5;
+    --road:#EAE3D4;
+    --a:#185FA5;
+    --a-soft:#E6F1FB;
+    --b:#C2410C;
+    --b-soft:#FAECE7;
+  }
+
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; }
+
+  body{
+    margin:0;
+    padding:max(16px,env(safe-area-inset-top)) 18px max(14px,env(safe-area-inset-bottom));
+    background:var(--paper);
+    color:var(--ink);
+    font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+    display:flex;
+    flex-direction:column;
+    gap:12px;
+    user-select:none;
+    overscroll-behavior:none;
+    -webkit-font-smoothing:antialiased;
+    font-variant-numeric:tabular-nums;
+  }
+
+  /* ---------------- 顶部 ---------------- */
+
+  header{ display:flex; align-items:flex-start; gap:10px; }
+
+  .story{
+    flex:1;
+    font-size:17px;
+    line-height:1.5;
+    font-weight:500;
+  }
+
+  .next{
+    flex:0 0 auto;
+    min-width:74px; height:36px; padding:0 14px;
+    border:1.5px solid var(--line); border-radius:18px;
+    background:#fff; color:var(--mute);
+    font-size:13px; font-family:inherit; cursor:pointer;
+    transition:transform .12s, background .15s;
+  }
+  .next:active{ transform:scale(.95); background:var(--road); }
+
+  /* ---------------- 仪表 ---------------- */
+
+  .gauge{ display:flex; align-items:baseline; gap:8px; }
+
+  .gauge .label{ font-size:14px; color:var(--mute); }
+
+  .gauge strong{
+    font-size:46px;
+    font-weight:600;
+    letter-spacing:-1.5px;
+    color:var(--a);
+    line-height:1;
+    transition:color .3s;
+  }
+
+  .gauge strong.done{ color:var(--b); }
+
+  .gauge em{ font-style:normal; font-size:16px; color:var(--mute); }
+
+  .gauge .clock{
+    margin-left:auto;
+    font-size:14px;
+    color:var(--mute);
+  }
+
+  /* ---------------- 路面 ---------------- */
+
+  .road{
+    position:relative;
+    height:146px;
+    /* 左右各留 14px = 圆点半径：不然两个点走到 0% / 100% 时会被屏幕边切掉一半
+       （绝对定位的子元素按 padding box 算，所以只能用 margin，不能用 padding） */
+    margin:4px 14px 0;
+  }
+
+  /* 中间那条浅色带 = 还没走的路 */
+  .track{
+    position:absolute;
+    left:0; right:0; top:86px;
+    height:8px;
+    border-radius:4px;
+    background:var(--road);
+  }
+
+  /* 走过的路：默认直接盖在路面上（相向而行时左蓝右橙，拼满整条）
+     ⚠️ 追及时两人轨迹会互相重叠，才改成"上方 A / 下方 B"两条，谁也盖不住谁 */
+  .trail{
+    position:absolute;
+    top:86px;
+    height:8px;
+    border-radius:4px;
+    opacity:.95;
+  }
+  .trail.a{ background:var(--a); }
+  .trail.b{ background:var(--b); }
+
+  .road.chase .trail{ height:6px; }
+  .road.chase .trail.a{ top:72px; }
+  .road.chase .trail.b{ top:102px; }
+
+  .walker{
+    position:absolute;
+    top:86px;
+    width:0; height:0;
+  }
+
+  .dot{
+    position:absolute;
+    left:0; top:0;
+    width:28px; height:28px;
+    margin:-14px 0 0 -14px;
+    border-radius:50%;
+    border:3px solid #fff;
+    box-shadow:0 1px 4px rgba(0,0,0,.18);
+  }
+  .dot.a{ background:var(--a); }
+  .dot.b{ background:var(--b); }
+
+  /* 两个名字牌一上一下，靠近时也不会撞在一起 */
+  .tag{
+    position:absolute;
+    transform:translateX(-50%);
+    font-size:14px;
+    font-weight:500;
+    white-space:nowrap;
+    padding:2px 8px;
+    border-radius:9px;
+    background:#fff;
+    border:1.5px solid var(--line);
+    transition:left .08s linear;
+  }
+  .tag.a{ top:32px; color:var(--a); border-color:#BBD6EF; }
+  .tag.b{ top:112px; color:var(--b); border-color:#F3C8B4; }
+
+  .flag{
+    position:absolute;
+    top:70px;
+    width:2px; height:32px;
+    background:var(--ink);
+    transform:translateX(-1px);
+    opacity:0;
+    transition:opacity .3s;
+  }
+  .flag.on{ opacity:.35; }
+
+  /* ---------------- 气泡 ---------------- */
+
+  .talk{
+    flex:1 1 auto;
+    min-height:88px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:4px 0;
+  }
+
+  .bubble{
+    margin:0;
+    max-width:100%;
+    font-size:14px;
+    line-height:1.6;
+    color:var(--mute);
+    text-align:center;
+    border-radius:14px;
+    transition:background .22s, color .22s, padding .22s, font-size .22s;
+  }
+
+  .talk.on .bubble{
+    padding:16px 18px;
+    background:var(--a-soft);
+    color:#0C3C66;
+    font-size:17px;
+    line-height:1.65;
+    text-align:left;
+  }
+
+  /* ---------------- 控制 ---------------- */
+
+  .timeline{ display:flex; align-items:center; gap:12px; height:44px; }
+
+  .timeline input[type=range]{
+    flex:1; height:44px; margin:0;
+    background:transparent;
+    accent-color:var(--a);
+    cursor:pointer;
+  }
+
+  .timeline .t{
+    flex:0 0 62px;
+    text-align:right;
+    font-size:15px;
+    font-weight:500;
+  }
+
+  .actions{ display:flex; gap:10px; }
+
+  .btn{
+    flex:1; height:52px;
+    border:none; border-radius:14px;
+    font-size:16px; font-weight:500; font-family:inherit;
+    cursor:pointer;
+    transition:transform .12s, opacity .15s;
+  }
+  .btn:active{ transform:scale(.97); }
+  .btn.primary{ background:var(--ink); color:#fff; }
+  .btn.ghost{ background:#fff; border:1.5px solid var(--line); color:var(--ink); }
+  .btn[disabled]{ opacity:.4; cursor:default; }
+
+  @media (prefers-reduced-motion: reduce){
+    .btn,.next,.bubble{ transition:none !important; }
+  }
+</style>
+</head>
+<body>
+
+  <header>
+    <div class="story" id="story">两人相距 600 米，同时出发，相向而行。</div>
+    <button class="next" id="next" type="button">换一道</button>
+  </header>
+
+  <div class="gauge">
+    <span class="label" id="glabel">还差</span>
+    <strong id="gval">600</strong>
+    <em id="gunit">米</em>
+    <span class="clock" id="clock">走了 0 分钟</span>
+  </div>
+
+  <div class="road" id="road">
+    <div class="track"></div>
+    <div class="trail a" id="trailA"></div>
+    <div class="trail b" id="trailB"></div>
+    <div class="flag" id="flag"></div>
+
+    <div class="walker" id="wA"><div class="dot a"></div></div>
+    <div class="walker" id="wB"><div class="dot b"></div></div>
+
+    <div class="tag a" id="tagA">小明</div>
+    <div class="tag b" id="tagB">小红</div>
+  </div>
+
+  <div class="talk" id="talk">
+    <p class="bubble" id="bubble">按「走起来」，看他们怎么越走越近。</p>
+  </div>
+
+  <div class="timeline">
+    <input type="range" id="tl" min="0" max="100" value="0" step="0.1" aria-label="时间轴">
+    <span class="t" id="tt">0 分</span>
+  </div>
+
+  <div class="actions">
+    <button class="btn ghost" id="again" type="button">从头走</button>
+    <button class="btn ghost" id="step" type="button">讲一步</button>
+    <button class="btn primary" id="play" type="button">走起来</button>
+  </div>
+
+<script>
+/* ==================================================================
+   数据（由 App 注入 window.TEACH_DATA）：
+   {
+     story: "两人相距 600 米，同时出发，相向而行。",
+     scene: "meet" | "chase",
+     distance: 600,
+     a: {name:"小明", speed:60},
+     b: {name:"小红", speed:40},
+     unit: "米",
+     timeUnit: "分钟",
+     steps: ["…","…","…"]
+   }
+   ================================================================== */
+
+var DEFAULTS = [
+  {
+    story: "两人相距 600 米，同时出发，相向而行。",
+    scene: "meet", distance: 600,
+    a: { name: "小明", speed: 60 }, b: { name: "小红", speed: 40 },
+    unit: "米", timeUnit: "分钟",
+    steps: [
+      "两人是面对面走的，每分钟一共走 60 + 40 = 100 米。",
+      "600 米里有几个 100 米，就要走几分钟：600 ÷ 100 = 6。",
+      "6 分钟后两人碰到一起，这时候距离是 0。"
+    ]
+  },
+  {
+    story: "小明在小红后面 400 米，两人同时同向出发。",
+    scene: "chase", distance: 400,
+    a: { name: "小明", speed: 120 }, b: { name: "小红", speed: 80 },
+    unit: "米", timeUnit: "分钟",
+    steps: [
+      "两个人都在往前跑，所以每分钟只能追近 120 − 80 = 40 米。",
+      "要追回 400 米，需要 400 ÷ 40 = 10 分钟。",
+      "10 分钟后小明追上小红，这时候两人在同一条线上。"
+    ]
+  },
+  {
+    story: "两人相距 300 米，同时出发，面对面走。",
+    scene: "meet", distance: 300,
+    a: { name: "小刚", speed: 50 }, b: { name: "小美", speed: 50 },
+    unit: "米", timeUnit: "分钟",
+    steps: [
+      "两人速度一样，每分钟合计走 100 米。",
+      "300 ÷ 100 = 3，3 分钟就能碰上。",
+      "因为速度一样，他们正好在中间碰面。"
+    ]
+  }
+];
+
+var DATA = (typeof window !== "undefined" && window.TEACH_DATA) ? window.TEACH_DATA : null;
+var preset = 0;
+
+var el = {
+  story: document.getElementById("story"),
+  next:  document.getElementById("next"),
+  road:  document.getElementById("road"),
+  glabel:document.getElementById("glabel"),
+  gval:  document.getElementById("gval"),
+  gunit: document.getElementById("gunit"),
+  clock: document.getElementById("clock"),
+  flag:  document.getElementById("flag"),
+  wA:    document.getElementById("wA"),
+  wB:    document.getElementById("wB"),
+  tagA:  document.getElementById("tagA"),
+  tagB:  document.getElementById("tagB"),
+  trailA:document.getElementById("trailA"),
+  trailB:document.getElementById("trailB"),
+  talk:  document.getElementById("talk"),
+  bubble:document.getElementById("bubble"),
+  tl:    document.getElementById("tl"),
+  tt:    document.getElementById("tt"),
+  play:  document.getElementById("play"),
+  again: document.getElementById("again"),
+  step:  document.getElementById("step")
+};
+
+var S = {
+  story:"", scene:"meet", distance:600,
+  a:{name:"小明",speed:60}, b:{name:"小红",speed:40},
+  unit:"米", timeUnit:"分钟", steps:[],
+  T:0,          // 相遇/追上需要的时间
+  W:0,          // 画布长度（= 相对运动走完的总距离）
+  t:0,          // 当前时间
+  playing:false,
+  raf:0,
+  stepAt:-1
+};
+
+/* ---------- 工具 ---------- */
+
+function fmt(n){
+  if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
+  return (Math.round(n * 10) / 10).toFixed(1);
+}
+
+function load(src){
+  S.story    = src.story || "";
+  S.scene    = (src.scene === "chase") ? "chase" : "meet";
+  S.distance = Math.max(1, Number(src.distance) || 100);
+  S.a = { name: (src.a && src.a.name) || "甲", speed: Math.abs(Number(src.a && src.a.speed) || 60) };
+  S.b = { name: (src.b && src.b.name) || "乙", speed: Math.abs(Number(src.b && src.b.speed) || 40) };
+  S.unit = src.unit || "米";
+  S.timeUnit = src.timeUnit || "分钟";
+  S.steps = Array.isArray(src.steps) ? src.steps.slice(0, 4) : [];
+
+  /* 相对速度：面对面是相加，同向追是相减 */
+  var rel = (S.scene === "meet") ? (S.a.speed + S.b.speed) : (S.a.speed - S.b.speed);
+  if (rel <= 0) {           // 追不上的数据，退回相遇题面而不是除出负数
+    S.scene = "meet";
+    rel = S.a.speed + S.b.speed;
+  }
+
+  S.T = S.distance / rel;
+  S.W = Math.max(S.distance, S.a.speed * S.T);
+  S.t = 0;
+  S.playing = false;
+  S.stepAt = -1;
+
+  cancelAnimationFrame(S.raf);
+  el.play.disabled = false;
+  el.play.textContent = "走起来";
+
+  el.story.textContent = S.story;
+  el.road.className = "road" + (S.scene === "chase" ? " chase" : "");
+  el.tagA.textContent = S.a.name;
+  el.tagB.textContent = S.b.name;
+  el.gunit.textContent = S.unit;
+  el.tl.max = 1000;
+  el.tl.value = 0;
+  talk(null);
+  draw();
+}
+
+/* ---------- 画 ---------- */
+
+function draw(){
+  var t = S.t;
+  var W = S.W;
+
+  /* A：从 0 出发一直往右 */
+  var xa = (S.a.speed * t) / W;
+
+  /* B：面对面时从右往左；同向时从 distance 处往右 */
+  var xb = (S.scene === "meet")
+    ? (S.distance - S.b.speed * t) / W
+    : (S.distance + S.b.speed * t) / W;
+
+  xa = Math.max(0, Math.min(1, xa));
+  xb = Math.max(0, Math.min(1, xb));
+
+  var done = t >= S.T - 1e-9;
+
+  el.wA.style.left = (xa * 100) + "%";
+  el.wB.style.left = (xb * 100) + "%";
+
+  /* 名字牌单独定位（不跟着圆点跑），并且夹在两端的留白里，不会被切掉 */
+  el.tagA.style.left = (Math.max(9, Math.min(91, xa * 100))) + "%";
+  el.tagB.style.left = (Math.max(9, Math.min(91, xb * 100))) + "%";
+
+  /* 走过的轨迹 */
+  if (S.scene === "meet") {
+    el.trailA.style.left = "0%";  el.trailA.style.width = (xa * 100) + "%";
+    el.trailB.style.left = (xb * 100) + "%"; el.trailB.style.width = ((1 - xb) * 100) + "%";
+  } else {
+    el.trailA.style.left = "0%";  el.trailA.style.width = (xa * 100) + "%";
+    el.trailB.style.left = ((S.distance / W) * 100) + "%";
+    el.trailB.style.width = (Math.max(0, xb - S.distance / W) * 100) + "%";
+  }
+
+  /* 数字 */
+  var rest = (S.scene === "meet")
+    ? S.distance - (S.a.speed + S.b.speed) * t
+    : S.distance - (S.a.speed - S.b.speed) * t;
+  rest = Math.max(0, rest);
+
+  el.glabel.textContent = done ? "碰到一起" : "还差";
+  el.gval.textContent = done ? "0" : fmt(rest);
+  el.gval.className = done ? "done" : "";
+  el.gunit.textContent = done ? "" : S.unit;
+  el.clock.textContent = "走了 " + fmt(t) + " " + S.timeUnit.replace("钟", "");
+
+  el.tt.textContent = fmt(t) + " " + S.timeUnit.replace("分钟", "分");
+  el.flag.style.left = ((S.a.speed * S.T / W) * 100) + "%";
+  if (done) el.flag.classList.add("on");
+  else el.flag.classList.remove("on");
+}
+
+/* ---------- 播放 ---------- */
+
+var DURATION = 3600;   // 不管真实答案是几分钟，都压到 3.6 秒看完
+
+function play(){
+  if (S.playing) return;
+  if (S.t >= S.T - 1e-9) S.t = 0;
+  S.playing = true;
+  el.play.disabled = true;
+  el.play.textContent = "走着…";
+
+  var from = S.t;
+  var span = (S.T - from) * (DURATION / S.T);
+  var t0 = 0;
+
+  function tick(now){
+    if (!t0) t0 = now;
+    var p = Math.min(1, (now - t0) / span);
+    S.t = from + (S.T - from) * p;
+    draw();
+    el.tl.value = Math.round((S.t / S.T) * 1000);
+    if (p < 1) {
+      S.raf = requestAnimationFrame(tick);
+    } else {
+      S.t = S.T;
+      draw();
+      S.playing = false;
+      el.play.disabled = false;
+      el.play.textContent = "再走一次";
+      talk("他们" + fmt(S.T) + " " + S.timeUnit + "碰上了。这时候距离是 0。");
+    }
+  }
+  S.raf = requestAnimationFrame(tick);
+}
+
+/* ---------- 讲解 ---------- */
+
+function talk(text){
+  if (!text) {
+    el.talk.className = "talk";
+    el.bubble.textContent = "按「走起来」，看他们怎么越走越近。";
+    return;
+  }
+  el.talk.className = "talk on";
+  el.bubble.textContent = text;
+}
+
+function stepOn(){
+  if (!S.steps.length) {
+    talk("每分钟一共走 " + fmt(S.scene === "meet" ? S.a.speed + S.b.speed : S.a.speed - S.b.speed)
+      + " " + S.unit + "，" + fmt(S.distance) + " ÷ 这个数，就是答案。");
+    el.play.disabled = false;
+    return;
+  }
+  S.stepAt += 1;
+  if (S.stepAt >= S.steps.length) {
+    talk(null);
+    S.stepAt = -1;
+    return;
+  }
+  talk(S.steps[S.stepAt]);
+}
+
+/* ---------- 事件 ---------- */
+
+el.play.addEventListener("click", play);
+
+el.again.addEventListener("click", function(){
+  cancelAnimationFrame(S.raf);
+  S.playing = false;
+  S.t = 0;
+  el.play.disabled = false;
+  el.play.textContent = "走起来";
+  talk(null);
+  draw();
+});
+
+/* 拖时间轴 = 手动摆到那一刻，比播放更适合"卡在哪一步"的时候 */
+el.tl.addEventListener("input", function(){
+  cancelAnimationFrame(S.raf);
+  S.playing = false;
+  el.play.disabled = false;
+  el.play.textContent = "走起来";
+  S.t = (parseInt(el.tl.value, 10) / 1000) * S.T;
+  draw();
+});
+
+el.next.addEventListener("click", function(){
+  if (DATA) { DATA = null; preset = 0; load(DEFAULTS[0]); return; }
+  preset = (preset + 1) % DEFAULTS.length;
+  load(DEFAULTS[preset]);
+});
+
+/* 「讲一步」：一次一句，说完停住 */
+el.step.addEventListener("click", stepOn);
+
+/* ---------- 启动 ---------- */
+
+load(DATA || DEFAULTS[preset]);
+</script>
+</body>
+</html>

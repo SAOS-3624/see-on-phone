@@ -72,6 +72,15 @@ final class Cost {
         int fetch;
         /** 这一轮新上传/首次引用的文档页数（文件解析费）。 */
         int pages;
+        /**
+         * OpenCode Go 订阅：这一轮各次请求 `usage.opencode.allowance` 之和（美元等值，
+         * 按套餐月度额度折算，不是扣款）。限额内 `usage.cost` 是 0，所以 Go 下界面显示它。
+         */
+        double allowance;
+        /** 是否真的读到过 `usage.opencode.allowance`（区分"没报"和"报了 0"）。 */
+        boolean hasAllowance;
+        /** OpenCode Go：`usage.opencode.billing_source`（free / balance / go / go-plus / byok）。 */
+        String billingSource = "";
 
         int prompt() { return hit + miss; }
 
@@ -83,6 +92,8 @@ final class Cost {
             search += o.search;
             fetch += o.fetch;
             pages += o.pages;
+            if (o.hasAllowance) { allowance += o.allowance; hasAllowance = true; }
+            if (o.billingSource != null && o.billingSource.length() > 0) billingSource = o.billingSource;
         }
     }
 

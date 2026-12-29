@@ -1,0 +1,689 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="color-scheme" content="light">
+<title>看受力</title>
+<!--
+  「看受力」教具 · 受力分析
+
+  ## 这个模板为什么能"举一反三"
+
+  初中受力题看起来千变万化，其实只有三个变量：
+    1. 物体在哪（地面 / 斜面 / 挂着 / 水里）
+    2. 受哪几个力（重力、支持力、摩擦力、拉力、浮力）
+    3. 每个力多大
+
+  所以这里没有"一道题一个模板"，只有一个模板 + 四种场景 + 一张力表。
+  遇到新题，先看能不能用这张表表达；能就填数据，不能才加场景。
+
+  ## 力的方向不靠模型给
+
+  重力一定向下、支持力一定垂直于接触面、浮力一定向上——这些是物理常识。
+  让模型填方向，它会填错；让模板推，永远对。模型只需要给"数值和名字"。
+-->
+<style>
+  :root{
+    --paper:#FBF8F2;
+    --ink:#221F1A;
+    --mute:#8B8477;
+    --line:#DCD4C5;
+    --blue:#185FA5;
+    --blue-soft:#E6F1FB;
+    --warm:#C2410C;
+    --warm-soft:#FAECE7;
+  }
+
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; }
+
+  body{
+    margin:0;
+    padding:max(16px,env(safe-area-inset-top)) 18px max(14px,env(safe-area-inset-bottom));
+    background:var(--paper); color:var(--ink);
+    font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+    display:flex; flex-direction:column; gap:10px;
+    user-select:none; overscroll-behavior:none;
+    -webkit-font-smoothing:antialiased;
+    font-variant-numeric:tabular-nums;
+  }
+
+  header{ display:flex; align-items:flex-start; gap:10px; }
+  .story{ flex:1; font-size:16px; line-height:1.5; font-weight:500; }
+
+  .next{
+    flex:0 0 auto; min-width:74px; height:36px; padding:0 14px;
+    border:1.5px solid var(--line); border-radius:18px;
+    background:#fff; color:var(--mute);
+    font-size:13px; font-family:inherit; cursor:pointer;
+    transition:transform .12s, background .15s;
+  }
+  .next:active{ transform:scale(.95); background:#EBE4D6; }
+
+  /* 图 + 读数 + 讲解，同一张教学卡 */
+  .stage{
+    flex:1 1 auto; min-height:0;
+    display:flex; flex-direction:column; gap:8px;
+    border-radius:16px; background:#fff;
+    border:1.5px solid var(--line);
+    padding:10px 12px 12px;
+  }
+
+  svg{ display:block; width:100%; height:auto; }
+
+  .ground{ stroke:var(--ink); stroke-width:2; fill:none; }
+  .hatch{ stroke:var(--line); stroke-width:1.2; }
+  .obj{ fill:#fff; stroke:var(--ink); stroke-width:2; stroke-linejoin:round; }
+  .obj.on{ stroke:var(--blue); }
+
+  .arrow{ stroke:var(--ink); stroke-width:2.2; stroke-linecap:round; }
+  .arrow.hot{ stroke:var(--blue); }
+  .arrow.dim{ opacity:.22; }
+  .head{ fill:var(--ink); }
+  .head.hot{ fill:var(--blue); }
+  .head.dim{ opacity:.22; }
+
+  .res{ stroke:var(--warm); stroke-width:2; stroke-dasharray:5 4; fill:none; }
+  .reshead{ fill:var(--warm); }
+
+  .flabel{ font-size:11px; fill:var(--mute); font-family:inherit; }
+  .flabel.hot{ fill:var(--blue); font-weight:500; }
+  .flabel.dim{ opacity:.3; }
+  .env{ stroke:var(--mute); stroke-width:1.5; fill:none; }
+  .envfill{ fill:#DDF0F7; opacity:.5; }
+
+  /* 读数 */
+  .readout{ display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 10px; }
+  .readout .k{ font-size:13px; color:var(--mute); }
+  .readout b{ font-size:24px; font-weight:600; letter-spacing:-.5px; }
+  .readout b.blue{ color:var(--blue); }
+  .readout b.warm{ color:var(--warm); }
+  .readout i{ font-style:normal; font-size:14px; color:var(--mute); }
+  .readout .sp{ width:1px; height:18px; background:var(--line); align-self:center; }
+  .readout .tag{
+    margin-left:auto; font-size:12px; padding:3px 9px; border-radius:9px;
+    background:var(--blue-soft); color:#0C3C66;
+  }
+  .readout .tag.bad{ background:var(--warm-soft); color:#7A2A0D; }
+
+  /* 气泡 */
+  .talk{ flex:1 1 auto; min-height:64px; display:flex; align-items:center; justify-content:center; padding:0; }
+  .bubble{
+    margin:0; max-width:96%;
+    font-size:14px; line-height:1.6; color:var(--mute); text-align:center;
+    border-radius:14px;
+    transition:background .22s, color .22s, padding .22s, font-size .22s;
+  }
+  .talk.on .bubble{
+    padding:15px 17px; background:var(--blue-soft); color:#0C3C66;
+    font-size:16px; line-height:1.65; text-align:left;
+  }
+
+  /* 按钮 */
+  .actions{ display:flex; gap:10px; }
+  .btn{
+    flex:1; height:52px; border:none; border-radius:14px;
+    font-size:16px; font-weight:500; font-family:inherit; cursor:pointer;
+    transition:transform .12s, opacity .15s;
+  }
+  .btn:active{ transform:scale(.97); }
+  .btn.primary{ background:var(--ink); color:#fff; }
+  .btn.ghost{ background:#fff; border:1.5px solid var(--line); color:var(--ink); }
+  .btn[disabled]{ opacity:.4; cursor:default; }
+
+  @media (prefers-reduced-motion: reduce){
+    .btn,.next,.bubble{ transition:none !important; }
+  }
+</style>
+</head>
+<body>
+
+  <header>
+    <div class="story" id="story">一个 5 kg 的木块静止在水平桌面上。</div>
+    <button class="next" id="next" type="button">换一道</button>
+  </header>
+
+  <div class="stage">
+    <svg id="svg" viewBox="0 0 320 270" role="img" aria-label="受力分析示意图"></svg>
+
+    <div class="readout">
+      <span class="k">合力</span><b id="sum" class="blue">0</b><i>N</i>
+      <span class="sp"></span>
+      <span class="k">受力</span><b id="cnt">2</b><i>个</i>
+      <span class="tag" id="state">处于平衡</span>
+    </div>
+
+    <div class="talk" id="talk">
+      <p class="bubble" id="bubble">按「数一个力」，一个一个来。</p>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button class="btn ghost" id="sumBtn" type="button">看合力</button>
+    <button class="btn primary" id="step" type="button">数一个力</button>
+  </div>
+
+<script>
+/* ==================================================================
+   数据（App 注入 window.TEACH_DATA）：
+
+   {
+     story: "一个 5 kg 的木块静止在水平桌面上。",
+     scene: "ground" | "incline" | "hang" | "water",
+     object: { name: "木块", shape: "box" | "ball" },
+     angle: 30,                      // 只有 incline 用
+     forces: [
+       { kind: "gravity",  value: 50 },                  // 方向自动：竖直向下
+       { kind: "normal",   value: 50 },                  // 自动：垂直接触面
+       { kind: "friction", value: 10, dir: 180 },        // 沿接触面，dir 可省
+       { kind: "pull",     value: 30, dir: 0, label: "拉力 F" }
+     ],
+     steps: ["…"]                    // 可不传：模板自己按力表和合力生成
+   }
+
+   力的方向只有 kind=pull 时才需要 dir（屏幕角度：0 右、90 下、180 左、270 上）。
+   ================================================================== */
+
+var DEFAULTS = [
+  {
+    story: "一个 5 kg 的木块静止在水平桌面上。（g 取 10 N/kg）",
+    scene: "ground", object: { name: "木块", shape: "box" },
+    forces: [
+      { kind: "gravity", value: 50 },
+      { kind: "normal",  value: 50 }
+    ]
+  },
+  {
+    story: "木块被一根绳子水平向右拉着，在桌面上匀速滑动。",
+    scene: "ground", object: { name: "木块", shape: "box" },
+    forces: [
+      { kind: "gravity",  value: 20 },
+      { kind: "normal",   value: 20 },
+      { kind: "friction", value: 8, dir: 180 },
+      { kind: "pull",     value: 8, dir: 0, label: "拉力" }
+    ]
+  },
+  {
+    story: "一个 3 kg 的木块静止在 30° 的斜面上。（g 取 10 N/kg）",
+    scene: "incline", angle: 30, object: { name: "木块", shape: "box" },
+    forces: [
+      { kind: "gravity",  value: 30 },
+      { kind: "normal",   value: 26 },
+      { kind: "friction", value: 15, dir: "up" }
+    ]
+  },
+  {
+    story: "一个小球用绳子挂在天花板上，静止不动。",
+    scene: "hang", object: { name: "小球", shape: "ball" },
+    forces: [
+      { kind: "gravity", value: 10 },
+      { kind: "pull",    value: 10, dir: 270, label: "拉力" }
+    ]
+  },
+  {
+    story: "一个木块浸在水中，静止悬浮。",
+    scene: "water", object: { name: "木块", shape: "box" },
+    forces: [
+      { kind: "gravity",  value: 12 },
+      { kind: "buoyancy", value: 12 }
+    ]
+  }
+];
+
+var DATA = (typeof window !== "undefined" && window.TEACH_DATA) ? window.TEACH_DATA : null;
+var preset = 0;
+
+var el = {
+  story: document.getElementById("story"),
+  next:  document.getElementById("next"),
+  svg:   document.getElementById("svg"),
+  sum:   document.getElementById("sum"),
+  cnt:   document.getElementById("cnt"),
+  state: document.getElementById("state"),
+  talk:  document.getElementById("talk"),
+  bubble:document.getElementById("bubble"),
+  step:  document.getElementById("step"),
+  sumBtn:document.getElementById("sumBtn")
+};
+
+var S = {
+  story:"", scene:"ground", angle:30,
+  obj:{ name:"木块", shape:"box" },
+  forces:[],          // {kind,value,label,deg}
+  hl:-1,              // 当前高亮的力；-1 = 全亮；-2 = 全暗（看合力）
+  showSum:false,
+  sumV:{x:0,y:0}, sum:0,
+  steps:[], stepAt:-1
+};
+
+var KIND_NAME = {
+  gravity:"重力 G", normal:"支持力 N", friction:"摩擦力 f",
+  pull:"拉力", buoyancy:"浮力 F浮"
+};
+
+/* ---------- 工具 ---------- */
+
+function fmt(n){
+  if (Math.abs(n - Math.round(n)) < 1e-6) return String(Math.round(n));
+  return (Math.round(n * 10) / 10).toFixed(1);
+}
+
+function rad(d){ return d * Math.PI / 180; }
+
+/* 每个力的方向：能推的一律推，不靠模型填 */
+function dirOf(f){
+  var a = S.angle;
+
+  if (f.kind === "gravity")  return 90;                    // 竖直向下
+  if (f.kind === "buoyancy") return 270;                   // 竖直向上
+
+  if (f.kind === "normal") {
+    /* 斜面从左下往右上抬，法线朝左上：270 − 角度（写成 270 + 角度就指反了） */
+    if (S.scene === "incline") return 270 - a;
+    return 270;                                            // 水平面：竖直向上
+  }
+
+  if (f.kind === "friction") {
+    if (S.scene === "incline") {
+      /* 沿斜面：默认向上（静止的物体摩擦阻止下滑）；明确写 "down" 才向下 */
+      return (f.dir === "down") ? (180 - a) : (360 - a);
+    }
+    /* 水平面：默认向左（与向右的运动相反）；数据里给了 dir 就用给的 */
+    return (typeof f.dir === "number") ? f.dir : 180;
+  }
+
+  if (typeof f.dir === "number") return f.dir;
+  return 0;
+}
+
+/* ---------- 计算 ---------- */
+
+function compute(){
+  var sx = 0, sy = 0;
+  S.forces.forEach(function(f){
+    sx += Math.cos(rad(f.deg)) * f.value;
+    sy += Math.sin(rad(f.deg)) * f.value;
+  });
+  S.sumV = { x: sx, y: sy };
+  S.sum = Math.sqrt(sx * sx + sy * sy);
+  /* 阈值必须和下面「处于平衡」的判定（0.5）一致：
+     模型给的是 35.4 这种一位小数，残差常在 0.1~0.3，写成 0.1 会和"平衡"打架。 */
+  if (S.sum < 0.5) S.sum = 0;
+}
+
+/* ---------- 自动分步 ---------- */
+
+function buildSteps(){
+  var out = [];
+  var place = { ground:"放在水平面上", incline:"放在斜面上", hang:"挂在天花板下", water:"浸在水里" }[S.scene];
+  out.push("先看清楚它" + place + "，再一个一个数它受到的力。");
+
+  S.forces.forEach(function(f){
+    var n = KIND_NAME[f.kind] || "这个力";
+    var why = {
+      gravity: "地球一直在拉它",
+      normal: S.scene === "incline" ? "斜面顶住它，方向垂直斜面" : "桌面顶住它，方向竖直向上",
+      friction: S.scene === "incline" ? "斜面和它之间有摩擦，沿斜面方向" : "桌面和它摩擦，方向和运动相反",
+      pull: "有人或者绳子在拉它",
+      buoyancy: "水把它往上托"
+    }[f.kind] || "题目给的";
+    out.push(n + "：" + why + "，大小 " + fmt(f.value) + " N。");
+  });
+
+  if (S.sum < 0.5) {
+    out.push("所有力加起来正好抵消，合力是 0——这就是平衡。静止和匀速直线运动都是平衡。");
+  } else {
+    out.push("这些力没有完全抵消，合力是 " + fmt(S.sum) + " N，方向朝着箭头合起来的那一边。");
+  }
+  return out;
+}
+
+/* ---------- 画 ---------- */
+
+function draw(){
+  var W = 320, H = 270;
+  var cx, cy, objRot = 0, s = [];
+  var R = 0;               // 力箭头的基准长度（最大 46px，约等于物体高度）
+
+  /* 场景：先画环境，再定位物体中心 */
+  if (S.scene === "ground") {
+    cx = 160; cy = 176;
+    s.push('<path class="ground" d="M24 200H296"></path>');
+    for (var i = 0; i < 18; i += 1) {
+      var x = 28 + i * 16;
+      s.push('<path class="hatch" d="M' + x + ' 200l-9 11"></path>');
+    }
+  } else if (S.scene === "incline") {
+    cx = 150; cy = 150;
+    /* 斜面：左下到右上，角度按 angle */
+    var a = rad(S.angle);
+    var x0 = 40, y0 = 200;
+    var x1 = x0 + Math.cos(a) * 240;
+    var y1 = y0 - Math.sin(a) * 240;
+    s.push('<path class="ground" d="M' + x0 + ' ' + y0 + 'H' + x1 + 'V' + y0 + 'Z"></path>');
+    s.push('<path class="ground" d="M' + x0 + ' ' + y0 + 'L' + fmt(x1) + ' ' + fmt(y1) + '"></path>');
+    /* 物体中心 = 斜面中点 + 法线方向 24px（正好是方块的一半），贴着面站。
+       ⚠️ 法线必须**跟着角度走**（270 − 角度）。以前这里写死 240°，那只有 30° 斜面成立
+       （270 − 30 = 240）；换成 45° / 60° 后块体就沿错方向偏移，半个身子扎进斜面线里。
+       30° 下 270 − 30 仍是 240，所以这条改动不动 30° 的任何像素。 */
+    var nAng = 270 - S.angle;
+    var nx = Math.cos(rad(nAng)), ny = Math.sin(rad(nAng));
+    cx = (x0 + x1) / 2 + nx * 24;
+    cy = (y0 + y1) / 2 + ny * 24;
+    objRot = -S.angle;                                   // 方块跟着斜面倾斜
+  } else if (S.scene === "hang") {
+    cx = 160; cy = 150;
+    s.push('<path class="ground" d="M70 60H250"></path>');
+    s.push('<path class="env" d="M160 60V' + (cy - 22) + '"></path>');
+  } else {
+    cx = 160; cy = 168;
+    s.push('<rect class="envfill" x="24" y="120" width="272" height="110"></rect>');
+    s.push('<path class="env" d="M24 120H296"></path>');
+  }
+
+  /* 力箭头的长度基准：让最大的那个力占到 62px */
+  var maxV = 1;
+  S.forces.forEach(function(f){ if (f.value > maxV) maxV = f.value; });
+  R = 46 / maxV;
+
+  s.push(drawForces(cx, cy, R));
+
+  /* 物体 */
+  var hot = (S.hl >= 0);
+  var g = '<g transform="translate(' + fmt(cx) + ',' + fmt(cy) + ') rotate(' + fmt(objRot) + ')">';
+  if (S.obj.shape === "ball") {
+    s.push('<circle class="obj' + (hot ? ' on' : '') + '" cx="' + fmt(cx) + '" cy="' + fmt(cy) + '" r="22"></circle>');
+  } else {
+    s.push(g + '<rect class="obj' + (hot ? ' on' : '') + '" x="-24" y="-24" width="48" height="48" rx="4"></rect></g>');
+  }
+
+  el.svg.innerHTML = s.join("");
+
+  /* 读数 */
+  el.sum.textContent = fmt(S.sum);
+  el.sum.className = S.sum < 0.5 ? "blue" : "warm";
+  el.cnt.textContent = S.forces.length;
+  el.state.textContent = S.sum < 0.5 ? "处于平衡" : "不平衡";
+  el.state.className = "tag" + (S.sum < 0.5 ? "" : " bad");
+}
+
+function drawForces(cx, cy, R){
+  var out = [];
+  var n = S.forces.length;
+
+  /* 已放置标签的近似包围盒。每次重画都是新的（draw() 每次调本函数都重建）。
+     为什么需要：两个方向平行的力会算出几乎同一个落点 —— 真机实测 30° 斜面
+     friction{dir:"up"}（deg=330）和 pull{dir:330} 的标签只差 2.4px，叠成
+     「摩擦力20N 25N」一团，一个字都读不出来。 */
+  var placed = [];
+
+  /* 同方向的力（deg 相同或相近）：第 2 个起先往下错开一行。
+     这是最省的一层 —— row=0 的力逐像素不变，只有真的撞在一起的那几个才动。
+     placeLabel 留着当兜底：方向不同的两个标签也可能撞（比如法线和摩擦在某些角度）。
+     6° 一档：330 和 332 算同向。 */
+  var stack = {};
+
+  /**
+   * 给标签找一个不撞别人的落点。
+   * 候选偏移依次退让：原位 → 沿斜面（或竖直）退一档 → 退两档 → 竖直退到底。
+   * 斜面上沿斜面方向退 = 往三角区里挪，读起来像两行并排的标注；
+   * 其它场景竖直往下退。
+   *
+   * ⚠️ 一档必须大于**字高 + 碰撞余量**（11 + 3 + 2 = 16），所以用 17 —— 用 15 时
+   * 第二档根本退不开，会白白跳过直接落到最后一档，两行标签中间留个 30px 的大缝。
+   */
+  function placeLabel(lx0, ly0, anchor, w) {
+    var step = 17;
+    var px = 0, py = step;
+    if (S.scene === "incline") {
+      px = Math.cos(rad(S.angle)) * step;
+      py = Math.sin(rad(S.angle)) * step;
+    }
+    var cand = [[0, 0], [px, py], [px * 2, py * 2], [0, step * 2]];
+    for (var c = 0; c < cand.length; c += 1) {
+      var tx = lx0 + cand[c][0], ty = ly0 + cand[c][1];
+      /* 夹在画布内（和字宽收拢同一套规则：end 往左伸，start 往右伸，middle 两边各半） */
+      if (anchor === "end")        tx = Math.max(tx, w + 2);
+      else if (anchor === "start") tx = Math.min(tx, 318 - w);
+      else                         tx = Math.max(w / 2 + 2, Math.min(318 - w / 2, tx));
+      ty = Math.max(14, Math.min(262, ty));
+
+      var x0 = anchor === "end" ? tx - w : (anchor === "start" ? tx : tx - w / 2);
+      var box = { x0: x0, y0: ty - 11, x1: x0 + w, y1: ty + 3 };
+      var hit = false;
+      for (var j = 0; j < placed.length; j += 1) {
+        var b = placed[j];
+        if (box.x0 < b.x1 + 2 && box.x1 > b.x0 - 2 && box.y0 < b.y1 + 2 && box.y1 > b.y0 - 2) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        placed.push(box);
+        return { x: tx, y: ty };
+      }
+    }
+    /* 三档都撞：认了，叠着也比一个字没有强 */
+    placed.push({ x0: lx0, y0: ly0 - 11, x1: lx0 + w, y1: ly0 + 3 });
+    return { x: lx0, y: ly0 };
+  }
+
+  S.forces.forEach(function(f, i){
+    var cls = "";
+    if (S.hl === -2) cls = " dim";
+    else if (S.hl >= 0 && S.hl !== i) cls = " dim";
+
+    var sk = Math.round(f.deg / 6);
+    var row = stack[sk] || 0;
+    stack[sk] = row + 1;
+
+    var len = Math.max(18, f.value * R);
+    var dx = Math.cos(rad(f.deg));
+    var dy = Math.sin(rad(f.deg));
+    var x1 = cx + dx * (24 + len);
+    var y1 = cy + dy * (24 + len);
+
+    out.push('<path class="arrow' + cls + (S.hl === i ? ' hot' : '') + '" d="M'
+      + fmt(cx + dx * 24) + ' ' + fmt(cy + dy * 24) + 'L' + fmt(x1) + ' ' + fmt(y1) + '"></path>');
+    out.push(head(x1, y1, f.deg, cls + (S.hl === i ? ' hot' : '')));
+
+    /* 标签放在箭头末端外面一点 */
+    /* 标签怎么放：
+       横向的力放在箭头延长线上（左右各留 12px）；
+       竖直的力放在箭头**旁边**——放延长线上会正好压到桌面线/斜面底边，看不清。 */
+    var lx, ly, anchor;
+    if (Math.abs(dx) < 0.35) {
+      lx = x1 + 8;
+      ly = y1 + 4;
+      anchor = "start";
+    } else {
+      lx = x1 + dx * 20;
+      ly = y1 + dy * 20 + 4;
+      anchor = dx > 0.3 ? "start" : "end";
+    }
+
+    /* 沿斜面的力：标签先往斜面**里侧**（法线朝内 = 90° − 角度）挪 21px，从箭头尖往右写。 */
+    if (S.scene === "incline" && (f.kind === "friction" || f.kind === "pull")) {
+      var na = rad(90 - S.angle);
+      lx += Math.cos(na) * 21;
+      ly += Math.sin(na) * 21;
+      anchor = "start";
+    }
+
+    /* 字宽（11px 字号：汉字 12、数字字母 7，另留 4px）—— 夹边界和标签避让都要用 */
+    var lab = (KIND_NAME[f.kind] || "") + " " + fmt(f.value) + "N";
+    var lw = 4;
+    for (var k = 0; k < lab.length; k += 1) lw += lab.charCodeAt(k) > 255 ? 12 : 7;
+
+    /* 斜面：把沿斜面的标签**压到斜面线下面**（那条线下面的空白三角区），
+       这样整行都碰不到线。为什么光靠上面那个法线偏移不够：
+       力箭头是从物体中心外 24px 处起画的，箭头尖本身就离斜面线 30 多 px，
+       再往内挪 21px 只到线上面 10 来 px；而标签是**水平**的一行 96px 宽的字，
+       斜面 45° 往右上爬，线的右端很快就爬到字上（实测「摩擦力 f 35.4N」正中被穿过，
+       改成 anchor=end 往左写也一样碰 —— 左边线更低）。
+       这里直接用画斜面时那条线的方程（左下角 40,200，斜率 tan(angle)）算一次：
+       11px 字顶在基线上方约 8.5px，压到线下 23px 才留出约 11px 的空隙
+       （贴太近看着像压线，真机 361dp 更明显）。 */
+    if (S.scene === "incline" && (f.kind === "friction" || f.kind === "pull")) {
+      var yLine = 200 - (lx - 40) * Math.tan(rad(S.angle));
+      if (ly < yLine + 23) ly = Math.min(262, yLine + 23);
+    }
+
+    /* 同方向第 2 个起先错开一行（17px = 11px 字 + 3px 下伸 + 2px 余量 + 1）。
+       为什么要 17 不要 13：下面 placeLabel 判定"撞"的门槛是垂直间距 ≥16
+       （盒高 14 + 余量 2），错 13 它还会判撞、再推一次，两行就被推成 24px 的大缝。
+       放在斜面夹取**之后** —— 否则夹取会把错开的量拉回同一条线。 */
+    if (row > 0) ly = Math.min(262, ly + row * 17);
+
+    /* 再夹进画布 + 避开已经放过的标签（兜底：方向不同的两个标签也可能撞） */
+    var at = placeLabel(lx, ly, anchor, lw);
+    lx = at.x;
+    ly = at.y;
+    /* 标签只认 kind 对应的中文名。
+       ⚠️ 不要用模型给的 label —— 它会写成 "支持力 N=50N"，和这里拼的数值叠成
+       "N=50N 50N"。名字是物理常识，能推就推，别让它填。 */
+    out.push('<text class="flabel' + cls + (S.hl === i ? ' hot' : '') + '" x="' + fmt(lx) + '" y="' + fmt(ly)
+      + '" text-anchor="' + anchor + '">' + lab + '</text>');
+  });
+
+  /* 合力：虚线橙色，从中心出发 */
+  if (S.showSum && S.sum > 0.5) {
+    var ux = S.sumV.x / S.sum, uy = S.sumV.y / S.sum;
+    var L = 24 + Math.min(70, S.sum * R);
+    var ex = cx + ux * L, ey = cy + uy * L;
+    var deg = Math.atan2(uy, ux) * 180 / Math.PI;
+    out.push('<path class="res" d="M' + cx + ' ' + cy + 'L' + fmt(ex) + ' ' + fmt(ey) + '"></path>');
+    out.push(head(ex, ey, deg, " reshead"));
+    /* 合力标签走同一套：字宽收拢（middle 两边各伸一半）+ 避让，免得压到别的力的标签上 */
+    var sumLab = "合力 " + fmt(S.sum) + "N";
+    var sw = 4;
+    for (var s2 = 0; s2 < sumLab.length; s2 += 1) sw += sumLab.charCodeAt(s2) > 255 ? 12 : 7;
+    var sat = placeLabel(ex + ux * 14, ey + uy * 14 + 4, "middle", sw);
+    out.push('<text class="flabel" x="' + fmt(sat.x) + '" y="' + fmt(sat.y)
+      + '" text-anchor="middle" style="fill:var(--warm)">' + sumLab + '</text>');
+  }
+
+  return out.join("");
+}
+
+/* 箭头尖：给定末端点和方向角，画一个三角 */
+function head(x, y, deg, cls){
+  var a = rad(deg);
+  var L = 9, Wd = 4.6;
+  var bx = x - Math.cos(a) * L, by = y - Math.sin(a) * L;
+  var px = -Math.sin(a) * Wd, py = Math.cos(a) * Wd;
+  var c = cls.indexOf("reshead") >= 0 ? "reshead" : "head" + (cls.indexOf("dim") >= 0 ? " dim" : "") + (cls.indexOf("hot") >= 0 ? " hot" : "");
+  return '<path class="' + c + '" d="M' + fmt(x) + ' ' + fmt(y)
+    + 'L' + fmt(bx + px) + ' ' + fmt(by + py)
+    + 'L' + fmt(bx - px) + ' ' + fmt(by - py) + 'Z"></path>';
+}
+
+/* ---------- 界面 ---------- */
+
+function refresh(){
+  compute();
+  if (!S.autoFromModel) S.steps = buildSteps();
+  el.story.textContent = S.story;
+  draw();
+}
+
+function load(src){
+  S.story = src.story || "";
+  S.scene = ["ground","incline","hang","water"].indexOf(src.scene) >= 0 ? src.scene : "ground";
+  S.angle = Math.max(10, Math.min(60, Number(src.angle) || 30));
+  S.obj = {
+    name: (src.object && src.object.name) || "物体",
+    shape: (src.object && src.object.shape === "ball") ? "ball" : "box"
+  };
+  S.forces = (Array.isArray(src.forces) ? src.forces : []).map(function(f){
+    return {
+      kind: f.kind || "pull",
+      value: Math.max(0, Number(f.value) || 0),
+      label: f.label || "",
+      dir: f.dir
+    };
+  });
+  if (!S.forces.length) {
+    S.forces = [{ kind:"gravity", value:50 }, { kind:"normal", value:50 }];
+  }
+  /* 方向在这里一次性算好，后面只管画 */
+  S.forces.forEach(function(f){ f.deg = dirOf(f); });
+
+  S.hl = -1;                 // 一进来全亮；点「数一个力」才逐个点亮
+  S.showSum = false;
+  S.stepAt = -1;
+  S.autoFromModel = Array.isArray(src.steps) && src.steps.length > 0;
+  S.steps = S.autoFromModel ? src.steps.slice(0, 8) : [];
+
+  el.step.disabled = false;
+  el.step.textContent = "数一个力";
+  el.sumBtn.textContent = "看合力";
+  talk(null);
+
+  refresh();
+}
+
+function talk(text){
+  if (!text) {
+    el.talk.className = "talk";
+    el.bubble.textContent = "按「数一个力」，一个一个来。";
+    return;
+  }
+  el.talk.className = "talk on";
+  el.bubble.textContent = text;
+}
+
+/* ---------- 事件 ---------- */
+
+el.step.addEventListener("click", function(){
+  S.showSum = false;
+  el.sumBtn.textContent = "看合力";
+  S.stepAt += 1;
+
+  /* 第 0 步总述，之后一力一步，最后一步讲平衡 */
+  if (S.stepAt < S.steps.length) {
+    /* 高亮跟着讲解走：第 0 步全暗；第 1..n 步点亮对应的力 */
+    S.hl = (S.stepAt === 0) ? -2 : (S.stepAt - 1 < S.forces.length ? S.stepAt - 1 : -1);
+    talk(S.steps[S.stepAt]);
+    draw();
+  }
+
+  if (S.stepAt >= S.steps.length - 1) {
+    el.step.textContent = "再数一遍";
+  }
+  if (S.stepAt >= S.steps.length) {
+    S.stepAt = -1;
+    S.hl = -1;
+    talk(null);
+    el.step.textContent = "数一个力";
+    draw();
+  }
+});
+
+el.sumBtn.addEventListener("click", function(){
+  S.showSum = !S.showSum;
+  S.hl = -1;
+  el.sumBtn.textContent = S.showSum ? "收起合力" : "看合力";
+  draw();
+  if (S.showSum) {
+    talk(S.sum < 0.5
+      ? "所有力互相抵消，合力是 0。所以它保持静止——这叫平衡。"
+      : "合力不是 0，大小 " + fmt(S.sum) + " N。它不会保持静止，会朝合力的方向动起来。");
+  } else {
+    talk(null);
+  }
+});
+
+el.next.addEventListener("click", function(){
+  if (DATA) { DATA = null; preset = 0; load(DEFAULTS[0]); return; }
+  preset = (preset + 1) % DEFAULTS.length;
+  load(DEFAULTS[preset]);
+});
+
+/* ---------- 启动 ---------- */
+
+load(DATA || DEFAULTS[preset]);
+</script>
+</body>
+</html>

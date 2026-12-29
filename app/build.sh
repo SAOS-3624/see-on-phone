@@ -24,14 +24,33 @@ command -v "$PY" >/dev/null 2>&1 || PY=python3
 command -v "$PY" >/dev/null 2>&1 || { echo "缺 python：装一个或设 PYTHON=<路径>"; exit 1; }
 
 # aapt2 在 Windows 上是 aapt2.exe，Linux/macOS 上没有后缀
-AAPT2="$SDK/aapt2.exe"
-[ -f "$AAPT2" ] || AAPT2="$SDK/aapt2"
+# build-tools 要在 AAPT2 之前定位（下面 link 那一段也用 $BT）
+BT=""
+for d in "$SDK"/build-tools/*; do
+  [ -f "$d/lib/d8.jar" ] && BT="$d"
+done
+[ -n "$BT" ] || BT="$SDK"
+AAPT2="$BT/aapt2.exe"
+[ -f "$AAPT2" ] || AAPT2="$BT/aapt2"
 
 AJ="$SDK/android.jar"
 OUT="$HERE/build"
 APK="$HERE/see-on-phone.apk"
 
-[ -f "$AJ" ] || { echo "缺 android.jar: $AJ"; exit 1; }
+# 标准布局（platforms/android-XX + build-tools/XX）也认：
+# 以前只认"SDK 根目录直接放 android.jar"的瘦包，换台机器就编不动。
+if [ ! -f "$AJ" ]; then
+  for d in "$SDK"/platforms/android-*; do
+    [ -f "$d/android.jar" ] && AJ="$d/android.jar"
+  done
+fi
+BT=""
+for d in "$SDK"/build-tools/*; do
+  [ -f "$d/lib/d8.jar" ] && BT="$d"
+done
+[ -n "$BT" ] || BT="$SDK"
+
+[ -f "$AJ" ] || { echo "缺 android.jar（SDK=$SDK）"; exit 1; }
 
 echo "[0/6] 图标"
 # 图标**已随仓库提供**（res/mipmap-*/ic*.webp + anydpi-v26/ic.xml，从 art/icon-source.jpg 生成）。
@@ -66,7 +85,7 @@ javac -encoding UTF-8 -source 8 -target 8 -nowarn -classpath "$AJ" -d "$OUT/clas
 
 echo "[2/6] d8"
 find "$OUT/classes" -name '*.class' | toWin > "$OUT/classes.list"
-java -cp "$SDK/lib/d8.jar" com.android.tools.r8.D8 --lib "$AJ" --min-api 21 \
+java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --lib "$AJ" --min-api 21 \
   --output "$OUT/dex" "@$OUT/classes.list"
 
 echo "[3/6] aapt2 compile"
@@ -78,17 +97,28 @@ echo "[4/6] aapt2 link"
   --min-sdk-version 21 --target-sdk-version 29 \
   "$OUT/res.zip"
 
-echo "[5/6] 塞入 classes.dex"
+echo "[5/6] 塞入 classes.dex 与 assets"
 cp "$OUT/dex/classes.dex" "$OUT/classes.dex"
-"$PY" - "$OUT/unsigned.apk" "$OUT/classes.dex" <<'PY'
-import sys, zipfile, shutil
-apk, dex = sys.argv[1], sys.argv[2]
+# ⚠️ 不要用 aapt2 的 -A 塞 assets：Windows 版 aapt2 写 Local File Header 时会把
+#    路径分隔符写成反斜杠（assets\\teach\\bar.html），而中央目录里是正斜杠，
+#    apksigner 直接报 Malformed ZIP entry / Name mismatch。改成这里用 python 塞。
+"$PY" - "$OUT/unsigned.apk" "$OUT/classes.dex" "$HERE/assets" <<'PY'
+import sys, os, zipfile, shutil
+apk, dex, assets = sys.argv[1], sys.argv[2], sys.argv[3]
 tmp = apk + ".tmp"
 shutil.move(apk, tmp)
+n = 0
 with zipfile.ZipFile(tmp, "a", zipfile.ZIP_DEFLATED) as z:
     z.write(dex, "classes.dex")
+    if os.path.isdir(assets):
+        for root, _, files in os.walk(assets):
+            for name in sorted(files):
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, assets).replace("\\", "/")
+                z.write(full, "assets/" + rel)
+                n += 1
 shutil.move(tmp, apk)
-print("  classes.dex 已加入")
+print("  classes.dex + %d 个 assets 已加入" % n)
 PY
 
 echo "[6/6] 签名"
@@ -97,7 +127,7 @@ if [ ! -f "$HERE/dsh.keystore" ]; then
     -keysize 2048 -validity 10000 -storepass android -keypass android \
     -dname "CN=DSH Eye, O=DSH, C=CN" 2>/dev/null
 fi
-java -jar "$SDK/lib/apksigner.jar" sign --ks "$HERE/dsh.keystore" --ks-pass pass:android \
+java -jar "$BT/lib/apksigner.jar" sign --ks "$HERE/dsh.keystore" --ks-pass pass:android \
   --key-pass pass:android --out "$APK" "$OUT/unsigned.apk"
 
 ls -lh "$APK"
