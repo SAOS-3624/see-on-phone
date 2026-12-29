@@ -151,6 +151,7 @@ export function startInbox(ctx, { getSessionId } = {}) {
   let hinted = false;
   let timer = null;
   let stopped = false;
+  let ticking = false;
   const stats = { read: 0, delivered: 0, failed: 0, lastError: null, lastText: null };
 
   // 第一次运行：把文件里已有的内容当作"已读"，别一装上就把历史投一遍
@@ -177,7 +178,8 @@ export function startInbox(ctx, { getSessionId } = {}) {
   }
 
   async function tick() {
-    if (stopped) return;
+    if (stopped || ticking) return;
+    ticking = true;
     try {
       if (!existsSync(INBOX_FILE)) return;
       const raw = readFileSync(INBOX_FILE, 'utf8');
@@ -212,6 +214,8 @@ export function startInbox(ctx, { getSessionId } = {}) {
     } catch (e) {
       stats.failed += 1;
       stats.lastError = String(e?.message ?? e).slice(0, 160);
+    } finally {
+      ticking = false;
     }
   }
 

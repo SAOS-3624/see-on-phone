@@ -391,7 +391,7 @@ function projectDirs() {
   return fs
     .readdirSync(SESSIONS_ROOT)
     .map((n) => path.join(SESSIONS_ROOT, n))
-    .filter((d) => fs.statSync(d).isDirectory());
+    .filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } });
 }
 
 /** cwd → `--D-a-B--` 这种目录名（保留首尾各两个短横）。 */

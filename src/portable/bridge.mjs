@@ -209,10 +209,11 @@ async function push() {
   // adb push 目录会把目录名带进去，统一摊平成 import/conv、import/memory
   const leaf = path.basename(src);
   if (leaf && leaf !== 'import') {
+    const qleaf = `'${leaf.replace(/'/g, `'\\''`)}'`;   // 本地目录名可能带空格/引号
     await adb('shell',
-      `if [ -d ${REMOTE_BASE}/import/${leaf} ]; then `
-      + `mv ${REMOTE_BASE}/import/${leaf}/* ${REMOTE_BASE}/import/ 2>/dev/null; `
-      + `rmdir ${REMOTE_BASE}/import/${leaf} 2>/dev/null; fi`);
+      `if [ -d ${REMOTE_BASE}/import/${qleaf} ]; then `
+      + `mv ${REMOTE_BASE}/import/${qleaf}/* ${REMOTE_BASE}/import/ 2>/dev/null; `
+      + `rmdir ${REMOTE_BASE}/import/${qleaf} 2>/dev/null; fi`);
   }
 
   const r = JSON.parse(await get('/import', 180_000));
@@ -340,11 +341,13 @@ function toPhoneLines(recs) {
 
 function findSessionFile(arg) {
   const root = path.join(os.homedir(), '.dsh', 'sessions');
-  const projects = readdirSync(root).map((n) => path.join(root, n));
+  let projects;
+  try { projects = readdirSync(root).map((n) => path.join(root, n)); } catch { return null; }
 
   if (arg && /^(session-)?[0-9a-f-]{8,}$/i.test(arg)) {
     for (const d of projects) {
-      const hit = readdirSync(d).find((c) => c.startsWith(arg));
+      let hit;
+      try { hit = readdirSync(d).find((c) => c.startsWith(arg)); } catch { continue; }
       if (hit) return path.join(d, hit, 'session.v4.jsonl.zstd');
     }
   }
@@ -425,8 +428,13 @@ function unzipTo(buf, dir) {
     const dataAt = lho + 30 + buf.readUInt16LE(lho + 26) + buf.readUInt16LE(lho + 28);
 
     if (!name.endsWith('/')) {
+      // 防 zip slip：解出来的每个文件必须落在目标目录里面（`../` 或绝对路径一律拒绝）
+      const dest = path.resolve(dir, name);
+      const root = path.resolve(dir);
+      if (dest !== root && !dest.startsWith(root + path.sep)) {
+        throw new Error(`zip 里有非法路径：${name}`);
+      }
       const raw = buf.subarray(dataAt, dataAt + csize);
-      const dest = path.join(dir, name);
       mkdirSync(path.dirname(dest), { recursive: true });
       writeFileSync(dest, method === 8 ? inflateRawSync(raw) : raw);
       n += 1;

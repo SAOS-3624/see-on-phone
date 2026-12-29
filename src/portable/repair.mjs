@@ -67,7 +67,12 @@ export async function runCli(argv = []) {
 const DRY = !argv.includes('--write');
 const ROOT = rootDir();
 let scanned = 0, broken = 0, fixed = 0;
-for (const proj of readdirSync(ROOT)) {
+let projects = [];
+try { projects = readdirSync(ROOT); } catch {
+  console.log(`找不到会话目录：${ROOT}（还没用过 DSH？）`);
+  return { scanned: 0, broken: 0, fixed: 0 };
+}
+for (const proj of projects) {
   const pd = path.join(ROOT, proj);
   let subs; try { subs = readdirSync(pd); } catch { continue; }
   for (const sub of subs) {

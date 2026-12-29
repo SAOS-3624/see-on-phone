@@ -75,10 +75,25 @@ function buildSession({ id, meta, msgs, summary }, cwd) {
   let turn = 0;
   const outline = [];
   let openTurn = null;
+  /** 当前 turn 里有没有开着的 step（连续两条 user、或只有提问没有回答时要把结构收完整）。 */
+  let stepOpen = false;
 
   for (const m of msgs) {
     if (m.role === 'assistant') {
       if (!turn) continue; // 没有对应提问的答复，丢掉
+      if (!openTurn) {
+        // 连续两条回答（中间没有新的提问）：并进上一条回答，别在已关闭的 turn 里再塞一条
+        for (let k = recs.length - 1; k >= 0; k -= 1) {
+          const rec = recs[k];
+          if (rec.type !== 'assistant/message') continue;
+          const content = rec.data?.message?.content;
+          if (Array.isArray(content) && content[0] && typeof content[0].text === 'string') {
+            content[0].text = `${content[0].text}\n\n${m.text}`;
+          }
+          break;
+        }
+        continue;
+      }
       /**
        * ⚠️ `message.source.kind` 和 `message.id` **不能省**。
        *
@@ -113,6 +128,7 @@ function buildSession({ id, meta, msgs, summary }, cwd) {
       }, 'append');
       push('step/end', m.at, { turn, step: 1 });
       push('turn/end', m.at, { turn, reason: { kind: 'completed' } });
+      stepOpen = false;
       if (openTurn && !openTurn.response) {
         openTurn.response = m.text.slice(0, 200);
         openTurn = null;
@@ -121,6 +137,12 @@ function buildSession({ id, meta, msgs, summary }, cwd) {
     }
 
     // user
+    if (openTurn && stepOpen) {
+      // 上一条提问还没等到回答：先把上一轮的 step/turn 收掉，否则新的 turn/start 会叠在开着的 turn 上
+      push('step/end', m.at, { turn, step: 1 });
+      push('turn/end', m.at, { turn, reason: { kind: 'completed' } });
+      stepOpen = false;
+    }
     turn += 1;
     push('turn/start', m.at, { turn });
     /**
@@ -135,6 +157,7 @@ function buildSession({ id, meta, msgs, summary }, cwd) {
      * 只写第 1 轮：后面的轮次 DSH 自己会补，我们不抢。
      */
     push('step/start', m.at, { turn, step: 1 });
+    stepOpen = true;
     if (turn === 1) {
       push('system/message', m.at, {
         turn,
@@ -166,9 +189,13 @@ function buildSession({ id, meta, msgs, summary }, cwd) {
   }
   if (openTurn) outline.push(openTurn);
 
-  // 只有提问、没有回答时才补 turn/end，否则会多出一个没有 turn/start 的孤儿 turn
+  // 只有提问、没有回答时才补 step/end + turn/end，否则会多出一个没有 turn/start 的孤儿 turn
   const last = recs[recs.length - 1];
   if (turn && last && last.type !== 'turn/end') {
+    if (stepOpen) {
+      push('step/end', Date.now(), { turn, step: 1 });
+      stepOpen = false;
+    }
     push('turn/end', Date.now(), { turn, reason: { kind: 'completed' } });
   }
 

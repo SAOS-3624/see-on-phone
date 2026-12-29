@@ -14,11 +14,13 @@ import { existsSync } from 'node:fs';
  */
 export function whichBin(bin, { timeoutMs = 2500 } = {}) {
   return new Promise((resolve) => {
+    if (typeof bin !== 'string' || bin.trim().length === 0) return resolve(null);
     let done = false;
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
     let child;
     try {
-      child = spawn('sh', ['-c', `command -v ${bin}`], { windowsHide: true });
+      // 把 bin 当位置参数传给 sh（$1），不要拼进命令字符串 —— 配置里带元字符时会被当成命令执行
+      child = spawn('sh', ['-c', 'command -v -- "$1"', 'sh', bin], { windowsHide: true });
     } catch {
       return finish(null);
     }

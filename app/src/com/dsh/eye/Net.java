@@ -74,6 +74,7 @@ final class Net {
         }
 
         long t0 = System.currentTimeMillis();
+        HttpURLConnection active = null;
         try {
             URL u = new URL(raw);
             String scheme = u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.ROOT);
@@ -84,12 +85,13 @@ final class Net {
                 return err("url 里不许带 user:pass@（会被用来伪装域名）");
             }
 
-            // 逐跳跟重定向：每一跳都重新查 IP，防止 302 到内网
+            // 逐跳跟重定向：每一跳都重新查协议/域名/IP，防止 302 到 http 或内网
             URL cur = u;
             HttpURLConnection c = null;
             for (int hop = 0; hop <= MAX_HOPS; hop += 1) {
                 guard(cur);
                 c = (HttpURLConnection) cur.openConnection();
+                active = c;
                 c.setRequestMethod(method);
                 c.setConnectTimeout(CONNECT_MS);
                 c.setReadTimeout(READ_MS);
@@ -112,12 +114,15 @@ final class Net {
                 if (code >= 300 && code < 400 && code != 304) {
                     String loc = c.getHeaderField("Location");
                     c.disconnect();
+                    if (active == c) active = null;
                     if (loc == null || loc.length() == 0) return err("服务端说有跳转，但没给地址");
-                    cur = new URL(cur, loc);
                     if (hop == MAX_HOPS) return err("跳转太多次（超过 " + MAX_HOPS + " 跳），不跟了");
+                    cur = new URL(cur, loc);
                     continue;
                 }
-                return readResult(c, code, cur, t0);
+                String out = readResult(c, code, cur, t0);
+                if (active == c) active = null;
+                return out;
             }
             return err("请求没完成");
         } catch (Guard g) {
@@ -132,6 +137,8 @@ final class Net {
             String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             EyeLog.w("http", Brain.clip(raw, 80) + " 失败：" + Brain.clip(why, 100));
             return err("请求失败：" + Brain.clip(why, 80));
+        } finally {
+            if (active != null) { try { active.disconnect(); } catch (Throwable ignored) { } }
         }
     }
 
@@ -141,20 +148,22 @@ final class Net {
         String text = "";
         boolean truncated = false;
         if (in != null) {
-            ByteArrayOutputStream bo = new ByteArrayOutputStream(8192);
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                int room = MAX_BYTES - bo.size();
-                if (room <= 0) { truncated = true; break; }
-                bo.write(buf, 0, Math.min(n, room));
+            try {
+                ByteArrayOutputStream bo = new ByteArrayOutputStream(8192);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    int room = MAX_BYTES - bo.size();
+                    if (room <= 0) { truncated = true; break; }
+                    bo.write(buf, 0, Math.min(n, room));
+                }
+                text = bo.toString("UTF-8");
+            } finally {
+                try { in.close(); } catch (Throwable ignored) { }
             }
-            in.close();
-            text = bo.toString("UTF-8");
         }
-        c.disconnect();
-
         String ct = c.getContentType();
+        c.disconnect();
         if (text.length() > MAX_RETURN) {
             text = text.substring(0, MAX_RETURN);
             truncated = true;
@@ -198,8 +207,13 @@ final class Net {
 
     // ---------------------------------------------------------------- 闸
 
-    /** 这一跳能不能发。 */
+    /** 这一跳能不能发。协议与 userinfo 也要逐跳检查（302 可以换协议/加伪装）。 */
     private static void guard(URL u) throws Guard, java.net.UnknownHostException {
+        String scheme = u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.ROOT);
+        if (!"https".equals(scheme)) throw new Guard("只允许 https（跳转后的地址也必须是 https）");
+        if (u.getUserInfo() != null && u.getUserInfo().length() > 0) {
+            throw new Guard("url 里不许带 user:pass@（会被用来伪装域名）");
+        }
         String host = u.getHost();
         if (host == null || host.length() == 0) throw new Guard("地址里没有域名");
         if (host.length() > 253) throw new Guard("域名太长");

@@ -154,6 +154,16 @@ final class Portable {
      */
     static String exportOne(String convId) {
         if (convId == null || convId.length() == 0) return Json.err("没给会话 id");
+        /**
+         * convId 来自 HTTP `/export?conv=…`：必须挡住 `..` / 路径分隔符。
+         * 不挡的话 `export/conv-<id>` 和 `ConvStore.load(id)` 会变成任意目录清理
+         * （`clean(dir)` 递归删）与任意文件读写。
+         */
+        convId = convId.trim();
+        if (!convId.matches("[0-9A-Za-z._-]+") || convId.contains("..")
+            || convId.startsWith(".")) {
+            return Json.err("会话 id 不合法");
+        }
         java.util.List<Conv.Msg> msgs = ConvStore.load(convId);
         if (msgs == null || msgs.isEmpty()) return Json.err("这段对话是空的");
 

@@ -81,7 +81,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
     private static volatile EyeService instance;
 
     private Config cfg;
-    private CameraEngine engine;
+    private volatile CameraEngine engine;
     private Speaker speaker;
     private HttpServer http;
     private Looker looker;
@@ -136,8 +136,9 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
      */
 
     /** 逐轮状态（`look` 的幂等与"这一轮那张图"）。 */
-    private int lookCount;
-    private Tools.Look lastLook;
+    private final java.util.concurrent.atomic.AtomicInteger lookCount =
+        new java.util.concurrent.atomic.AtomicInteger();
+    private volatile Tools.Look lastLook;
     /**
      * 这一轮**自带**的图（相册选的）**不放字段**，用 `send()` 里的局部变量传 ——
      * `Asker.ask()` 开头会调 `env.newTurn()`，字段会在那里被清掉。见 send() 的注释。
@@ -765,10 +766,11 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
         running = false;
         instance = null;
         ui.removeCallbacksAndMessages(null);
-        try { if (current != null) current.cancel(); } catch (Throwable ignored) { }
+        try { discardTurn(); } catch (Throwable ignored) { }
         try { asks.shutdownNow(); } catch (Throwable ignored) { }
         try { sumQ.shutdownNow(); } catch (Throwable ignored) { }
         try { titleQ.shutdownNow(); } catch (Throwable ignored) { }
+        try { workPool.shutdownNow(); } catch (Throwable ignored) { }
         try { filePoll.interrupt(); } catch (Throwable ignored) { }
         try { http.stop(); } catch (Throwable ignored) { }
         try { if (engine != null) engine.stop(); } catch (Throwable ignored) { }
@@ -789,8 +791,8 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
         synchronized (camLock) {
             camHolders += 1;
             camReleaseAt = Long.MAX_VALUE;
+            ensureEngine(why);
         }
-        ensureEngine(why);
     }
 
     void camRelease() {
@@ -805,28 +807,34 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
      * 请求权限的弹窗只能由界面发起。
      */
     private void ensureEngine(String why) {
-        if (!running) return;
-        if (engine != null) return;
-        if (!hasCameraPermission()) {
-            Log.w(TAG, "没有相机权限，等服务被授权后再起");
-            return;
+        synchronized (camLock) {
+            if (!running) return;
+            if (engine != null) return;
+            if (!hasCameraPermission()) {
+                Log.w(TAG, "没有相机权限，等服务被授权后再起");
+                return;
+            }
+            CameraEngine e = new CameraEngine(this, this);
+            // 通话页要拼宫格给模型看，用 medium；平时 640 够用也省电
+            try { e.setResolution(callActive ? "medium" : "low"); e.setFps(12); }
+            catch (Throwable ignored) { }
+            engine = e;
+            e.start();
+            lastCamOpenAt = System.currentTimeMillis();
+            EyeLog.w("cam", "开（" + why + "）");
         }
-        engine = new CameraEngine(this, this);
-        // 通话页要拼宫格给模型看，用 medium；平时 640 够用也省电
-        try { engine.setResolution(callActive ? "medium" : "low"); engine.setFps(12); }
-        catch (Throwable ignored) { }
-        engine.start();
-        lastCamOpenAt = System.currentTimeMillis();
-        EyeLog.w("cam", "开（" + why + "）");
     }
 
     /** 没人借了就把相机真关掉（每秒钟看一眼）。 */
     private void maybeCloseCamera() {
-        CameraEngine e = engine;
-        if (e == null) return;
-        if (camHolders > 0) return;
-        if (System.currentTimeMillis() < camReleaseAt) return;
-        engine = null;
+        CameraEngine e;
+        synchronized (camLock) {
+            e = engine;
+            if (e == null) return;
+            if (camHolders > 0) return;
+            if (System.currentTimeMillis() < camReleaseAt) return;
+            engine = null;
+        }
         try { e.stop(); } catch (Throwable ignored) { }
         EyeLog.w("cam", "关（"
             + (System.currentTimeMillis() - lastCamOpenAt) + "ms 后没人要了）");
@@ -853,12 +861,14 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
     private void loadHistory() {
         String id = convId();
         java.util.List<Conv.Msg> msgs = ConvStore.load(id);
+        String sum = ConvStore.readSummary(id);
+        long upTo = ConvStore.summaryUpTo(id);
         synchronized (history) {
             history.clear();
             history.addAll(msgs);
+            convSummary = sum;
+            convSummaryUpTo = upTo;
         }
-        convSummary = ConvStore.readSummary(id);
-        convSummaryUpTo = ConvStore.summaryUpTo(id);
     }
 
     /** 界面重进 / 切会话时读一遍（界面只读，不改）。 */
@@ -891,7 +901,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
      * `compose()` 里才加进去的 —— 不把它先算进预算，历史就会把"书该占的位置"吃掉，
      * 表现成"传了书还问不出东西"。`send()` 在算预算之前把它填上。
      */
-    private int docTokensThisTurn;
+    private volatile int docTokensThisTurn;
 
     private java.util.List<Conv.Out> contextFor() {
         if (cfg == null) return null;
@@ -1098,15 +1108,20 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
         if (cfg == null || !cfg.summary()) return;
         if (!summarizing.compareAndSet(false, true)) return;
         final Config c = cfg;
+        final String cid = convId();
+        final String baseSummary = convSummary;
+        final long baseUpTo = convSummaryUpTo;
         sumQ.submit(new Runnable() {
             public void run() {
                 try {
+                    // 摘要跑在后台线程：期间用户可能切了会话，绝不能把旧会话的摘要写进新会话
+                    if (!cid.equals(convId())) return;
                     java.util.List<Conv.Msg> all;
                     synchronized (history) {
                         all = new java.util.ArrayList<>(history);
                     }
                     java.util.List<Conv.Msg> kept = Conv.trim(all, Config.TURNS_UNLIMITED, c.ctxTokens());
-                    java.util.List<Conv.Msg> dropped = Conv.toSummarize(all, kept, convSummaryUpTo);
+                    java.util.List<Conv.Msg> dropped = Conv.toSummarize(all, kept, baseUpTo);
                     int tokens = 0;
                     for (Conv.Msg m : dropped) tokens += Conv.tokensOf(m, false);
                     if (dropped.isEmpty()) return;
@@ -1115,13 +1130,17 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
                     String add = Brain.summarize(c, Conv.digest(dropped), c.summaryChars());
                     if (add == null) return;
 
-                    String merged = convSummary == null || convSummary.length() == 0
-                        ? add : (convSummary + "\n" + add);
+                    String merged = baseSummary == null || baseSummary.length() == 0
+                        ? add : (baseSummary + "\n" + add);
                     if (merged.length() > 1200) merged = merged.substring(merged.length() - 1200);
                     long upTo = dropped.get(dropped.size() - 1).at;
-                    ConvStore.writeSummary(convIdNow(), merged, upTo);
-                    convSummary = merged;
-                    convSummaryUpTo = upTo;
+                    if (!cid.equals(convId())) return;
+                    ConvStore.writeSummary(cid, merged, upTo);
+                    synchronized (history) {
+                        if (!cid.equals(convId())) return;   // 写盘期间切了会话：只落旧会话文件，不动内存
+                        convSummary = merged;
+                        convSummaryUpTo = upTo;
+                    }
                     EyeLog.w("sum", "压了 " + dropped.size() + " 条（约 " + tokens + " token）→ "
                         + add.length() + " 字");
                 } catch (Throwable e) {
@@ -1151,7 +1170,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
 
     void switchConv(String id) {
         if (cfg == null || id == null || id.length() == 0) return;
-        cancelTurn();
+        discardTurn();
         cfg.setConvId(id);
         loadHistory();
         pendingUser = null;
@@ -1161,14 +1180,16 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
 
     void newConv() {
         if (cfg == null) return;
-        cancelTurn();
+        discardTurn();
         String id = ConvStore.newId();
         cfg.setConvId(id);
         // 先把空文件建出来：不建的话这条会话在列表里根本不出现（列表是扫 .jsonl 的）
         ConvStore.clear(id);
-        synchronized (history) { history.clear(); }
-        convSummary = "";
-        convSummaryUpTo = 0;
+        synchronized (history) {
+            history.clear();
+            convSummary = "";
+            convSummaryUpTo = 0;
+        }
         pendingUser = null;
         notifyState();
         EyeLog.w("conv", "new -> " + id);
@@ -1183,11 +1204,13 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
     }
 
     void clearConv() {
-        cancelTurn();
+        discardTurn();
         ConvStore.clear(convId());
-        synchronized (history) { history.clear(); }
-        convSummary = "";
-        convSummaryUpTo = 0;
+        synchronized (history) {
+            history.clear();
+            convSummary = "";
+            convSummaryUpTo = 0;
+        }
         pendingUser = null;
         notifyState();
     }
@@ -1356,8 +1379,9 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
     private void send(final Turn turn) {
         final String t = turn.text == null ? "" : turn.text.trim();
         final boolean hasImg = turn.shots != null && !turn.shots.isEmpty();
-        // 只发图不带字也要放行（相册里挑一张直接问"这是什么"是最自然的用法）
-        if (t.length() == 0 && !hasImg && !turn.buffered) return;
+        final boolean hasDocs = turn.atts != null && !turn.atts.isEmpty();
+        // 只发图 / 只发文档不带字也要放行（相册里挑一张、只传一个 PDF 都是自然用法）
+        if (t.length() == 0 && !hasImg && !hasDocs && !turn.buffered) return;
         // 用户自己发的：不管上一轮是不是自动看，这个标记必须清掉，
         // 否则他这句话的回复会被当成"没什么可说的"直接丢掉。
         pendingAuto = false;
@@ -1366,7 +1390,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
             notifyError("还没填 API key：设置 → API key");
             return;
         }
-        cancelTurn();
+        discardTurn();
         // 用户又开口了 = 上一句别念了（在线音色是排队异步的，不掐会一句句追着念完）
         if (speaker != null) speaker.shutUp();
         pendingUser = t;
@@ -1507,8 +1531,8 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
                     }
 
                     public void onStopped(String partial) {
-                        pendingAuto = false;
                         if (current != asker) return;
+                        pendingAuto = false;
                         busyRound = false;
                         String body = partial == null ? "" : partial.trim();
                         String out = body.length() == 0 ? "（已停止）" : body + "\n\n（已停止）";
@@ -1575,8 +1599,9 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
                     }
 
                     public void onFail(String reason) {
+                        if (current != asker) return;      // 旧一轮迟到的失败/取消，别弹错
                         pendingAuto = false;
-                        if (current == asker) busyRound = false;
+                        busyRound = false;
                         if (reason == null || reason.length() == 0) return;   // 被打断，静默
                         Ui u = uiSink;
                         if (u != null) u.onError(reason);
@@ -1808,7 +1833,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
             }
         }
         if (text == null) return null;
-        cancelTurn();
+        discardTurn();
         if (speaker != null) speaker.shutUp();
         int cut = ConvStore.truncateFrom(convId(), from);
         if (cut < 0) return null;
@@ -1822,7 +1847,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
         if (cfg == null) return false;
         long from = pairedUserAt(at);
         if (from < 0) return false;
-        cancelTurn();
+        discardTurn();
         int cut = ConvStore.truncateFrom(convId(), from);
         if (cut < 0) return false;
         loadHistory();
@@ -1846,16 +1871,31 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
         busyRound = false;      // 这一轮作废了：标记也要复位，否则自动看永远等着
     }
 
+    /**
+     * 作废当前这一轮，并**立刻把 current 置空**：之后这条链上迟到的
+     * onStopped / onReply / onFail 都会因 `current != asker` 被丢弃。
+     *
+     * 换会话 / 发新消息 / 重说 / 删除时用这个，而不是 {@link #cancelTurn}：
+     * 那些场景里旧回包不能落盘（否则会把旧答案或半句错配给新的 pendingUser），
+     * 而「停止」按钮需要 onStopped 把已说出的半句存下来，所以仍走 cancelTurn。
+     */
+    private void discardTurn() {
+        Asker a = current;
+        current = null;
+        busyRound = false;
+        if (a != null) a.cancel();
+    }
+
     // ---------------------------------------------------------------- Tools.Env
 
     @Override public Config cfg() { return cfg; }
 
     @Override public void newTurn() {
-        lookCount = 0;
+        lookCount.set(0);
         lastLook = null;
     }
 
-    @Override public int looksThisTurn() { return lookCount; }
+    @Override public int looksThisTurn() { return lookCount.get(); }
 
     @Override public Tools.Look lastLook() { return lastLook; }
 
@@ -1866,7 +1906,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
      * `look` 工具在 UI 上要显示"正在看一眼…"，而不是让用户以为卡住了。
      */
     @Override public Tools.Look look(double seconds) {
-        lookCount += 1;
+        lookCount.incrementAndGet();
         camAcquire("look");
         try {
             Tools.Look l = looker.grab(seconds);
@@ -1974,9 +2014,10 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
      * 3. 数据里带 `tpl` 时以参数为准，避免两边打架。
      */
     @Override public String teach(JSONObject a) {
-        String tpl = a.optString("tpl", "").trim().toLowerCase();
+        String tpl = a.optString("tpl", "").trim().toLowerCase(java.util.Locale.ROOT);
         if (!TeachActivity.known(tpl)) {
-            return "{\"error\":\"没有这个教具模板：" + tpl + "。可用：force / circuit / charge / bar / run\"}";
+            return "{\"error\":" + Json.quote("没有这个教具模板：" + tpl
+                + "。可用：force / circuit / charge / bar / run") + "}";
         }
 
         JSONObject d = a.optJSONObject("data");
@@ -1994,7 +2035,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
             TeachActivity.open(this, tpl, d.toString());
             return "{\"ok\":true,\"opened\":\"" + tpl + "\",\"note\":\"教具已经全屏弹出来了，但你还得用一两句话讲这是哪一步。\"}";
         } catch (Throwable e) {
-            return "{\"error\":\"打不开教具页：\" + e + \"\"}";
+            return "{\"error\":" + Json.quote("打不开教具页：" + e) + "}";
         }
     }
 
@@ -2234,8 +2275,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
             File d = f.getParentFile();
             if (d != null && !d.exists()) d.mkdirs();
             FileOutputStream o = new FileOutputStream(f, false);
-            o.write("normal\n".getBytes("UTF-8"));
-            o.close();
+            try { o.write("normal\n".getBytes("UTF-8")); } finally { o.close(); }
         } catch (Throwable e) {
             EyeLog.w("svc", "mode file 写不进去: " + e);
         }
@@ -2420,6 +2460,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
         final java.util.List<Conv.Out> ctx = contextFor();
         final Caps.Plan plan = Caps.plan(m == null ? Caps.Mode.CHAT : m,
             cfg.think(), cfg.apiModel(), false, false, true, cfg.allowDocsInWeb(), cfg.web());
+        if (plan.blocked()) return Err.text(plan.blocked);
         if (!cfg.tools()) Caps.mute(plan);
         newTurn();
         final Asker asker = new Asker(cfg, this);
@@ -2520,7 +2561,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
         if (q.get("camera") != null) {
             camAcquire("flip");
             if (engine != null) {
-                String v = q.get("camera").toLowerCase();
+                String v = q.get("camera").toLowerCase(java.util.Locale.ROOT);
                 if (v.equals("toggle")) engine.flip();
                 else if (v.equals("front") && !engine.isFront()) engine.flip();
                 else if (v.equals("back") && engine.isFront()) engine.flip();
@@ -2687,7 +2728,7 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
                 if (n <= 0) break;
                 off += n;
             }
-            return buf;
+            return off == buf.length ? buf : java.util.Arrays.copyOf(buf, off);
         } catch (Throwable e) {
             return null;
         } finally {
@@ -2696,25 +2737,30 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
     }
 
     private long readSeen() {
+        RandomAccessFile raf = null;
         try {
             File f = new File(getFilesDir(), "seen.txt");
             if (!f.exists()) return 0;
-            RandomAccessFile raf = new RandomAccessFile(f, "r");
+            raf = new RandomAccessFile(f, "r");
             String s = raf.readLine();
-            raf.close();
             return s == null ? 0 : Long.parseLong(s.trim());
         } catch (Throwable e) {
             return 0;
+        } finally {
+            try { if (raf != null) raf.close(); } catch (Throwable ignored) { }
         }
     }
 
     private void writeSeen(long v) {
+        RandomAccessFile raf = null;
         try {
-            RandomAccessFile raf = new RandomAccessFile(new File(getFilesDir(), "seen.txt"), "rw");
+            raf = new RandomAccessFile(new File(getFilesDir(), "seen.txt"), "rw");
             raf.setLength(0);
             raf.write((v + "\n").getBytes("UTF-8"));
-            raf.close();
-        } catch (Throwable ignored) { }
+        } catch (Throwable ignored) {
+        } finally {
+            try { if (raf != null) raf.close(); } catch (Throwable ignored) { }
+        }
     }
 
     /** 顺手维护老诊断文件，`adb exec-out cat` 还能照旧看。 */
@@ -2734,9 +2780,12 @@ public class EyeService extends Service implements CameraEngine.Sink, HttpServer
                 + "\nlastError=" + (speaker == null ? "" : speaker.lastError())
                 + "\n";
             RandomAccessFile raf = new RandomAccessFile(f, "rw");
-            raf.setLength(0);
-            raf.write(s.getBytes("UTF-8"));
-            raf.close();
+            try {
+                raf.setLength(0);
+                raf.write(s.getBytes("UTF-8"));
+            } finally {
+                raf.close();
+            }
         } catch (Throwable ignored) { }
     }
 }

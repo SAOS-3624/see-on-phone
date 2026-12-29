@@ -151,6 +151,18 @@ export async function apply(ctx) {
     });
   }
 
+  /** 说了但没出声：把原因补进结果，让模型改用文字回复（look / watch / peek 都适用）。 */
+  function withSpeakNote(out, speakResult, said, mode) {
+    if (!speakResult || speakResult.ok || !said) return out;
+    const fallback = mode === 'guide'
+      ? '把内容直接写进回复给用户，让他用系统读屏听；并提醒他检查「鱼眼」App 的语音是否还活着。'
+      : '把内容直接写进回复（用户看得见屏幕）。要念的话检查「鱼眼」App 的语音是否还活着。';
+    return {
+      ...out,
+      text: `${out.text}\n\n⚠ 这句话没说出口（${speakResult.reason ?? 'unknown'}）：${fallback}`,
+    };
+  }
+
   async function doStatus(mode) {
     const base = baseOf(cfg.url);
     try {
@@ -236,31 +248,21 @@ export async function apply(ctx) {
         };
       }
       case 'watch':
-        return doWatch(args, mode);
+        return withSpeakNote(await doWatch(args, mode), speakResult, said, mode);
       case 'peek':
-        return doPeek(args, mode);
+        return withSpeakNote(await doPeek(args, mode), speakResult, said, mode);
       case 'look':
       default: {
         if (steering.length) {
           const out0 = await doLook(args, mode);
-          return {
+          return withSpeakNote({
             ...out0,
             text: `${out0.text}\n\n⚠ ${steering.join(' / ')} 现在不由插件管 —— `
               + '档位、节奏、前后摄像头都在手机 App 的设置里。',
-          };
+          }, speakResult, said, mode);
         }
         const out = await doLook(args, mode);
-        // 说了但没出声，等于没说 —— 必须把原因亮出来，让模型改用文字回复
-        if (speakResult && !speakResult.ok && said) {
-          const fallback = mode === 'guide'
-            ? '把内容直接写进回复给用户，让他用系统读屏听；并提醒他检查「鱼眼」App 的语音是否还活着。'
-            : '把内容直接写进回复（用户看得见屏幕）。要念的话检查「鱼眼」App 的语音是否还活着。';
-          return {
-            ...out,
-            text: `${out.text}\n\n⚠ 这句话没说出口（${speakResult.reason ?? 'unknown'}）：${fallback}`,
-          };
-        }
-        return out;
+        return withSpeakNote(out, speakResult, said, mode);
       }
     }
   }

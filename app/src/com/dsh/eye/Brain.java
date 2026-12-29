@@ -74,7 +74,15 @@ final class Brain {
      * 两处各存一份只会不一致。能力位收窄与计费口径是后续两步（见 issue #1）。
      */
     private static boolean isGoHost(String url) {
-        return url != null && url.toLowerCase(java.util.Locale.ROOT).contains("opencode.ai");
+        if (url == null) return false;
+        try {
+            String h = new java.net.URL(url).getHost();
+            if (h == null) return false;
+            String low = h.toLowerCase(java.util.Locale.ROOT);
+            return low.equals("opencode.ai") || low.endsWith(".opencode.ai");
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     /** 最近一次请求属于哪个会话：x-opencode-session 用它（来自 Config.convId()）。 */
@@ -606,10 +614,19 @@ final class Brain {
      */
     private static String postUrl(String url, String key, String body, int connectMs, int readMs)
             throws Exception {
+        return postUrl(url, key, body, connectMs, readMs, true);
+    }
+
+    /**
+     * @param track true = 记进 `inFlight`（可被用户取消打断）。标题/摘要这类后台轻请求必须传
+     *              false：它们和主干流式请求并发时不能互相覆盖 `inFlight`（否则按停止会掐错连接）。
+     */
+    private static String postUrl(String url, String key, String body, int connectMs, int readMs,
+                                  boolean track) throws Exception {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
-            inFlight = c;
+            if (track) inFlight = c;
             c.setRequestMethod("POST");
             c.setConnectTimeout(Math.max(1_000, connectMs));
             c.setReadTimeout(Math.max(1_000, readMs));
@@ -626,7 +643,7 @@ final class Brain {
             if (code >= 400) throw new HttpError(code, resp);
             return resp;
         } finally {
-            if (inFlight == c) inFlight = null;
+            if (track && inFlight == c) inFlight = null;
             if (c != null) { try { c.disconnect(); } catch (Throwable ignored) { } }
         }
     }
@@ -875,11 +892,19 @@ final class Brain {
                 out.partial = acc.content.toString();
                 out.resp.text = out.partial;
                 out.resp.reasoning = acc.reasoning.toString();
-                out.resp.calls = new ArrayList<Call>(acc.calls.values());
+                out.resp.calls = callsOf(acc);
+                out.resp.truncated = "length".equals(acc.finish);
                 out.stcJson = acc.stcJson;
+                out.annotations = acc.annotations;
                 out.title = acc.title;
                 out.steps = acc.steps;
                 out.thinkMs = acc.thinkMs;
+                out.finish = acc.finish;
+                out.promptTokens = acc.promptTokens;
+                out.completionTokens = acc.completionTokens;
+                out.cachedTokens = acc.cachedTokens;
+                out.openAllowance = acc.openAllowance;
+                out.billingSource = acc.billingSource;
                 return out;
             }
             // 还没吐出任何字就炸了 → 退回非流式再试一次（有些代理不让长连接）
@@ -907,7 +932,7 @@ final class Brain {
     private static void fill(StreamResult out, Acc acc) {
         out.resp.text = acc.content.toString();
         out.resp.reasoning = acc.reasoning.toString();
-        out.resp.calls = new ArrayList<Call>(acc.calls.values());
+        out.resp.calls = callsOf(acc);
         out.resp.truncated = "length".equals(acc.finish);
         out.partial = out.resp.text;
         out.stcJson = acc.stcJson;
@@ -921,6 +946,26 @@ final class Brain {
         out.cachedTokens = acc.cachedTokens;
         out.openAllowance = acc.openAllowance;
         out.billingSource = acc.billingSource;
+    }
+
+    /**
+     * 累加器里的工具调用 → 可直接回传的列表。
+     *
+     * 流式分片可能缺 id（有些兼容端点只在首片给，甚至省略）或 name / arguments：
+     * 缺 id 时 Asker 回传的 assistant.tool_calls 与 tool.tool_call_id 会一起丢键，
+     * 下一轮直接 400。这里补默认 id / 空参数；连 name 都没有的残片丢掉。
+     */
+    private static List<Call> callsOf(Acc acc) {
+        List<Call> out = new ArrayList<Call>(acc.calls.size());
+        for (java.util.Map.Entry<Integer, Call> e : acc.calls.entrySet()) {
+            Call c = e.getValue();
+            if (c == null) continue;
+            if (c.name == null || c.name.length() == 0) continue;
+            if (c.id == null || c.id.length() == 0) c.id = "call_" + e.getKey();
+            if (c.args == null || c.args.length() == 0) c.args = "{}";
+            out.add(c);
+        }
+        return out;
     }
 
     /**
@@ -1380,7 +1425,8 @@ final class Brain {
             JSONObject body = assemble(cfg.apiModel(), 24, msgs, false,
                 false, null, true, null, false);
             noteConv(cfg);
-            String resp = post(cfg.apiBase(), cfg.apiKey(), body.toString(), 3_000, 3_000);
+            String resp = postUrl(trimSlash(cfg.apiBase()) + "/chat/completions",
+                cfg.apiKey(), body.toString(), 3_000, 3_000, false);
             Resp r = parse(resp);
             return clean(r.text);
         } catch (Throwable e) {
@@ -1425,7 +1471,8 @@ final class Brain {
             JSONObject body = assemble(cfg.apiModel(), Math.max(300, maxChars * 2), msgs, false,
                 false, null, true, null, false);
             noteConv(cfg);
-            String resp = post(cfg.apiBase(), cfg.apiKey(), body.toString());
+            String resp = postUrl(trimSlash(cfg.apiBase()) + "/chat/completions",
+                cfg.apiKey(), body.toString(), 10_000, readTimeoutMs, false);
             Resp r = parse(resp);
             String content = r.text == null ? "" : r.text.trim();
             return content.length() == 0 ? null : content;

@@ -112,61 +112,88 @@ final class HttpServer {
     }
 
     private final Source src;
-    private ServerSocket ss;
-    private Thread accept;
+    private volatile ServerSocket ss;
+    private volatile Thread accept;
     private volatile boolean running;
     private volatile String lastError;
-    private volatile int clients;
+    private final java.util.concurrent.atomic.AtomicInteger clients =
+        new java.util.concurrent.atomic.AtomicInteger();
     private final Object bindLock = new Object();
 
     HttpServer(Source source) { this.src = source; }
 
     void start() {
-        if (running) return;
-        running = true;
-        Thread t = new Thread(new Runnable() {
-            public void run() { bindLoop(); }
-        }, "dsh-eye-http");
-        t.setDaemon(true);
-        accept = t;
-        t.start();
+        synchronized (bindLock) {
+            if (running) return;
+            running = true;
+            Thread t = new Thread(new Runnable() {
+                public void run() { bindLoop(); }
+            }, "dsh-eye-http");
+            t.setDaemon(true);
+            accept = t;
+            t.start();
+        }
     }
 
     void stop() {
-        running = false;
-        try { if (ss != null) ss.close(); } catch (Throwable ignored) { }
-        ss = null;
+        ServerSocket s;
+        Thread t;
+        synchronized (bindLock) {
+            running = false;
+            s = ss;
+            ss = null;
+            t = accept;
+            accept = null;
+        }
+        if (t != null) t.interrupt();
+        try { if (s != null) s.close(); } catch (Throwable ignored) { }
     }
 
     String lastError() { return lastError; }
-    int clients() { return clients; }
-    boolean listening() { return ss != null && !ss.isClosed(); }
+    int clients() { return clients.get(); }
+    boolean listening() { ServerSocket s = ss; return s != null && !s.isClosed(); }
 
     /**
      * 端口被占（旧 IP Camera 还没卸）不致命：每 3 秒再试一次。
      * 卸载对方之后不用重启本 App 也能自己接上。
      */
     private void bindLoop() {
-        while (running) {
+        // ⚠️ 用「我是当前 accept 线程」当身份：rebind = stop + start 紧挨着调时，
+        //    running 会立刻被新 start 置回 true；旧线程若不认身份，醒来会再 bind 一次
+        //    （端口已被新线程占着 → 失败 → 每 3 秒重试 + 把 lastError 刷成错误）。
+        final Thread me = Thread.currentThread();
+        while (running && accept == me) {
+            ServerSocket s = null;
             try {
                 // 局域网模式绑 0.0.0.0；否则只听本机（默认，安全）
                 String bind = src.lan() ? "0.0.0.0" : "127.0.0.1";
-                ServerSocket s = new ServerSocket(PORT, 8, InetAddress.getByName(bind));
+                s = new ServerSocket(PORT, 8, InetAddress.getByName(bind));
                 s.setReuseAddress(true);
-                synchronized (bindLock) { ss = s; lastError = null; }
+                synchronized (bindLock) {
+                    if (!running || accept != me) {
+                        try { s.close(); } catch (Throwable ignored) { }
+                        break;
+                    }
+                    ss = s;
+                    lastError = null;
+                }
                 Log.i(TAG, "listening 127.0.0.1:" + PORT);
                 acceptLoop(s);
             } catch (Throwable e) {
-                lastError = "端口 " + PORT + " 绑定失败：" + e.getMessage();
-                Log.w(TAG, lastError);
+                if (running && accept == me) {
+                    lastError = "端口 " + PORT + " 绑定失败：" + e.getMessage();
+                    Log.w(TAG, lastError);
+                }
+            } finally {
+                if (s != null) { try { s.close(); } catch (Throwable ignored) { } }
             }
-            if (!running) break;
+            if (!running || accept != me) break;
             try { Thread.sleep(3000); } catch (InterruptedException e) { break; }
         }
     }
 
     private void acceptLoop(ServerSocket s) {
-        while (running && !s.isClosed()) {
+        while (running && ss == s && !s.isClosed()) {
             Socket c;
             try {
                 c = s.accept();
@@ -185,13 +212,13 @@ final class HttpServer {
         Conn(Socket socket) { this.s = socket; }
 
         public void run() {
-            clients += 1;
+            clients.incrementAndGet();
             try {
                 handle(s);
             } catch (Throwable e) {
                 // 客户端随时可能断开（插件重连、curl 超时），不是错误
             } finally {
-                clients -= 1;
+                clients.decrementAndGet();
                 try { s.close(); } catch (Throwable ignored) { }
             }
         }

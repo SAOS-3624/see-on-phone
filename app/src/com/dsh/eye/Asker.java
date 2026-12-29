@@ -316,6 +316,11 @@ final class Asker {
         long started = System.currentTimeMillis();
         long thinkMs = 0;
         Caps.Plan p = plan == null ? defaultPlan() : plan;
+        if (p.blocked()) {
+            busy = null;
+            cb.onFail(Err.text(p.blocked));
+            return;
+        }
         p.maxRounds = p.maxRounds <= 0 ? FALLBACK_ROUNDS : p.maxRounds;
         final long budget = p.mode == Caps.Mode.AGENT ? AGENT_BUDGET_MS : BUDGET_MS;
         // Agent 模式下，用户贴了链接就**先读一遍**：不依赖模型"愿不愿意调 read_url"
@@ -329,6 +334,8 @@ final class Asker {
          * Agent/混合模式没有服务端事件。真有一天两者都有，界面也只会各画各的卡。
          */
         int clientSeq = 0;
+        /** 这一轮已经调用过的工具名（聊天模式不写 steps，forcedTool 需要它防止重复强制重试）。 */
+        final java.util.HashSet<String> calledTools = new java.util.HashSet<String>();
         String stcJson = null;
         String title = null;
         String finish = "";
@@ -359,6 +366,17 @@ final class Asker {
                 : stampNow(userText);
             List<byte[]> img = images;
             List<Conv.Att> docs = atts;
+            /**
+             * 这一句用户消息要**放进 turn**，不能只在第一轮的 compose 里临时拼一下。
+             *
+             * 工具循环第二轮起 compose 只追加 `turn` + "继续。"，如果不把用户原话（和
+             * 随它带的图/文档）留进 turn，第二轮请求里就**没有用户的问题**了。
+             */
+            JSONObject firstUser = null;
+            turn.put(firstUser = userMessage(text, img, docs, p));
+            text = "";
+            img = null;
+            docs = null;
             int round = 0;
             /** 用户点名了某个工具、模型却没调 —— 只强制重试一次，第二次还不动就认了。 */
             boolean nudged = false;
@@ -420,8 +438,12 @@ final class Asker {
                     if (shouldFallback(p, he)) {
                         EyeLog.w("ask", "400 且是自定义工具 → 退回纯聊天：" + Brain.clip(he.body, 160));
                         p = plainPlan(p);
-                        sr = Brain.streamChat(cfg, p, compose(new JSONArray(), text, img, docs, history, p),
-                            sink(cb));
+                        // 用户消息已经放进 turn（text/img/docs 已清空）——这里必须直接把那条 user
+                        // 消息带回去，否则退路里的请求只剩一条空 user 消息、原问题丢了。
+                        JSONArray plainTurn = new JSONArray();
+                        if (firstUser != null) plainTurn.put(firstUser);
+                        sr = Brain.streamChat(cfg, p,
+                            compose(plainTurn, "", null, null, history, p), sink(cb));
                     } else {
                         throw he;
                     }
@@ -474,7 +496,7 @@ final class Asker {
                      * 只做一次（`nudged`）：万一工具本身坏了，不该把 16 步预算耗在重试上。
                      * 提示用 **user 角色**：`system` 出现在历史末尾有些兼容端点会拒。
                      */
-                    String forced = nudged ? null : forcedTool(askText, p, steps);
+                    String forced = nudged ? null : forcedTool(askText, p, steps, calledTools);
                     if (forced != null && round < p.maxRounds) {
                         nudged = true;
                         EyeLog.w("ask", "点名了 " + forced + " 但模型没调 → 强制重试一次");
@@ -567,6 +589,7 @@ final class Asker {
                 final boolean stepBar = p.mode == Caps.Mode.AGENT;
                 for (Brain.Call c : r.calls) {
                     if (cancelled) { cb.onFail(""); return; }
+                    if (c != null && c.name != null) calledTools.add(c.name);
                     /**
                      * `web_search` / `read_url` **不归 `Tools.run` 管**：它们是网络能力，
                      * 真正干活的是 `Brain.search` / `Brain.fetch`（官方原子接口
@@ -752,6 +775,7 @@ final class Asker {
         q.allowDocs = p.allowDocs;
         q.allowImages = p.allowImages;
         q.maxRounds = p.maxRounds;
+        q.hybrid = p.hybrid;
         q.blocked = p.blocked;
         return q;
     }
@@ -874,6 +898,11 @@ final class Asker {
      * 宁可漏判一次，也不要在用户随口说句英文时白烧一轮。
      */
     static String forcedTool(String text, Caps.Plan p, List<Proto.Step> steps) {
+        return forcedTool(text, p, steps, null);
+    }
+
+    static String forcedTool(String text, Caps.Plan p, List<Proto.Step> steps,
+                             java.util.Set<String> calledTools) {
         if (text == null || text.length() == 0) return null;
         if (p == null || !p.allowToolsFunction) return null;
         java.util.HashSet<String> called = new java.util.HashSet<String>();
@@ -882,6 +911,7 @@ final class Asker {
                 if (s != null && s.callType != null) called.add(s.callType);
             }
         }
+        if (calledTools != null) called.addAll(calledTools);
         String[] names = { "web_search", "read_url", "http", "look", "files", "memory_read",
             "memory_write", "tune", "book" };
         String low = text.toLowerCase(Locale.ROOT);

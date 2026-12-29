@@ -440,14 +440,22 @@ final class Config {
     /** 当前 base 是不是 OpenCode Go 订阅网关（按 host 判，不另设 provider 开关）。 */
     boolean usesGo() {
         String b = apiBase();
-        return b != null && b.toLowerCase(java.util.Locale.ROOT).contains("opencode.ai");
+        if (b == null) return false;
+        try {
+            String h = new java.net.URL(b).getHost();
+            if (h == null) return false;
+            String low = h.toLowerCase(java.util.Locale.ROOT);
+            return low.equals("opencode.ai") || low.endsWith(".opencode.ai");
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     long allowanceMicros() { return sp.getLong(K_ALLOWANCE, 0L); }
     double allowanceTotalUsd() { return allowanceMicros() / 1_000_000.0; }
-    /** 累加 Go 的额度消耗（美元等值）。负值/NaN 忽略。 */
-    void addAllowanceUsd(double usd) {
-        if (usd < 0 || Double.isNaN(usd)) return;
+    /** 累加 Go 的额度消耗（美元等值）。负值/NaN/Inf 忽略。 */
+    synchronized void addAllowanceUsd(double usd) {
+        if (!(usd >= 0) || Double.isInfinite(usd)) return;
         long add = Math.round(usd * 1_000_000.0);
         sp.edit().putLong(K_ALLOWANCE, allowanceMicros() + add).apply();
     }
@@ -455,12 +463,12 @@ final class Config {
         long v = sp.getLong(K_LAST_ALLOWANCE, -1L);
         return v < 0 ? -1 : v / 1_000_000.0;
     }
-    void setLastAllowance(double usd) {
-        if (usd < 0 || Double.isNaN(usd)) return;
+    synchronized void setLastAllowance(double usd) {
+        if (!(usd >= 0) || Double.isInfinite(usd)) return;
         sp.edit().putLong(K_LAST_ALLOWANCE, Math.round(usd * 1_000_000.0)).apply();
     }
-    void addCostUsd(double usd) {
-        if (usd <= 0 || Double.isNaN(usd)) return;
+    synchronized void addCostUsd(double usd) {
+        if (!(usd > 0) || Double.isInfinite(usd)) return;
         long add = Math.round(usd * 1_000_000.0);
         sp.edit().putLong(K_COST, costMicros() + add).apply();
     }
@@ -474,7 +482,7 @@ final class Config {
      * （命中价只有未命中的 1/50）。旧版本只存 in/out，所以界面只能显示"输入 N"，
      * 用户看不出缓存到底有没有起作用。
      */
-    void setLastTurn(int in, int out, int hit, int tools, double usd) {
+    synchronized void setLastTurn(int in, int out, int hit, int tools, double usd) {
         sp.edit().putInt(K_LAST_IN, in).putInt(K_LAST_OUT, out).putInt(K_LAST_HIT, hit)
             .putInt(K_LAST_TOOLS, tools)
             .putLong(K_LAST_COST, Math.max(0, Math.round(usd * 1_000_000.0)))

@@ -147,15 +147,17 @@ final class CameraEngine {
     void stop() {
         wantRun = false;
         final Handler hh = h;
+        final HandlerThread th = thread;
+        h = null;
         if (hh != null) {
             hh.post(new Runnable() { public void run() { close(); } });
             hh.postDelayed(new Runnable() {
                 public void run() {
-                    if (thread != null) { thread.quitSafely(); thread = null; }
+                    if (th != null) th.quitSafely();
+                    if (thread == th) thread = null;
                 }
             }, 300);
         }
-        h = null;
     }
 
     void flip() {
@@ -331,18 +333,26 @@ final class CameraEngine {
 
     private final CameraDevice.StateCallback deviceCb = new CameraDevice.StateCallback() {
         public void onOpened(CameraDevice camera) {
+            // stop()/关相机之后才到的迟到 onOpened：必须立刻放掉，否则相机再也关不掉
+            if (!wantRun) { try { camera.close(); } catch (Throwable ignored) { } return; }
             dev = camera;
             createSession();
         }
         public void onDisconnected(CameraDevice camera) {
-            camera.close();
-            if (dev == camera) dev = null;
+            try { camera.close(); } catch (Throwable ignored) { }
+            // stop() 之后迟到的回调：静默清掉引用，别再报错/重试
+            if (!wantRun) { if (dev == camera) dev = null; return; }
+            // 旧设备的迟到回调不能去动新开的相机，更不能触发 reopen
+            if (dev != camera) return;
+            dev = null;
             fail("摄像头被抢占（onDisconnected）");
             retryLater();
         }
         public void onError(CameraDevice camera, int code) {
-            camera.close();
-            if (dev == camera) dev = null;
+            try { camera.close(); } catch (Throwable ignored) { }
+            if (!wantRun) { if (dev == camera) dev = null; return; }
+            if (dev != camera) return;
+            dev = null;
             fail("摄像头出错 code=" + code);
             retryLater();
         }
@@ -391,12 +401,14 @@ final class CameraEngine {
 
     private final CameraCaptureSession.StateCallback sessionCb = new CameraCaptureSession.StateCallback() {
         public void onConfigured(CameraCaptureSession s) {
+            if (!wantRun || dev == null) { try { s.close(); } catch (Throwable ignored) { } return; }
             session = s;
             applyRepeating();
             error = null;
             state("采集中 " + outW + "x" + outH + " @" + fps + "fps");
         }
         public void onConfigureFailed(CameraCaptureSession s) {
+            if (!wantRun) return;
             fail("会话配置失败");
             retryLater();
         }
